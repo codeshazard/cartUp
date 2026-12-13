@@ -1,0 +1,4 @@
+*.sqlite*
+.env*
+design/
+start-atlas.ps1

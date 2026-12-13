@@ -1,0 +1,104 @@
+:root{--ink:#162920;--muted:#455d50;--green:#24573e;--paper:#f5f7f1;--line:#d8e1d6;--lime:#daf492;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}
+header,main{width:min(1100px,calc(100% - 32px));margin:auto}
+header{min-height:70px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+header>span,p{color:var(--muted)}
+.brand{display:flex;gap:9px;align-items:center;color:inherit;text-decoration:none;font-size:1.25rem;font-weight:800}
+.brand b{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:var(--green);color:var(--lime)}
+.hero{background:#e2efd9;padding:clamp(21px,5vw,54px);border-radius:24px;margin-bottom:22px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(2.2rem,6vw,4.7rem);line-height:1;letter-spacing:-.07em;margin:4px 0 12px}
+h2{letter-spacing:-.035em}
+form,.row,.stack{margin-top:10px}
+.row,.bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.bar{justify-content:space-between;margin:14px 0}
+.stack,label:not(.check){display:grid;gap:7px}
+input,button,select{font:inherit;padding:9px 12px;border:1px solid #a6b5a7;border-radius:9px;color:var(--ink);background:white;max-width:100%}
+button{color:white;background:var(--green);border-color:transparent;font-weight:700;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}
+.secondary{background:white;color:var(--green);border-color:var(--line)}
+.red{background:#8b303c;color:white}
+[hidden]{display:none!important}
+:focus-visible{outline:3px solid #65824d;outline-offset:3px}
+.layout{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px}
+.panel{padding:18px;background:white;border:1px solid var(--line);border-radius:17px;min-width:0}
+#map{height:245px;position:relative;background:linear-gradient(120deg,transparent 44%,white 45% 50%,transparent 51%),linear-gradient(25deg,transparent 43%,white 44% 50%,transparent 51%),#e6efd9;border:1px solid var(--line);border-radius:12px;margin:9px 0}
+.map-pin{position:absolute;transform:translate(-50%,-50%);padding:4px 8px}
+.map-you{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:.875rem;background:white;padding:3px 6px;border-radius:6px}
+.entry{padding:11px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.entry:target,.entry.highlight{background:#edf4e7}
+.entry:last-child{border-bottom:0}
+.entry h3,.entry h4{font-size:1rem;margin:0}
+.entry a{color:var(--green)}
+#room-body{align-items:start}
+#messages,#items{height:clamp(180px,36vh,320px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+#messages,#items{margin-top:8px;padding-inline-end:6px}
+#room-switch{display:none}
+@media(max-width:670px){
+  #room-switch{display:flex;margin:0}
+  #room-switch button{flex:1}
+  #room-switch button[aria-pressed=false]{background:white;color:var(--green);border-color:var(--line)}
+  #room-body:not(.show-cart) #cart-panel,#room-body.show-cart #chat-panel{display:none}
+  #message-form{display:grid;grid-template-columns:minmax(0,1fr) auto}
+  #messages,#items{height:clamp(150px,32dvh,300px);overscroll-behavior:auto}
+}
+#map{overflow:hidden;background:#e6efd9}
+.map-tile{position:absolute;max-width:none;width:256px;height:256px;pointer-events:none}
+.map-you,.map-pin{z-index:1}
+.map-pin{min-height:34px}
+#map-controls a{color:var(--green);font-size:.85rem}
+.order-panel,#cases .panel{margin-top:14px}
+.order-panel>p{margin-top:6px}
+.proof{display:block;max-width:min(100%,460px);max-height:320px;object-fit:contain;margin-top:8px}
+.order-card{padding:13px 0;border-bottom:1px solid var(--line)}
+.order-card:last-child{border-bottom:0}
+.order-card h3{font-size:1.05rem}
+.order-card details{margin-top:10px}
+.order-card details summary{cursor:pointer;font-weight:700}
+.pickup-code{font-size:1.55rem;font-weight:800;letter-spacing:.13em}
+#notice,#editor-notice{min-height:1.5em;color:#7f2a34;margin:10px 0;white-space:pre-wrap}
+dialog{width:min(440px,calc(100% - 24px));border:1px solid var(--line);border-radius:16px;color:var(--ink)}
+dialog::backdrop{background:#152c23a0}
+@media(max-width:670px){.layout{grid-template-columns:1fr}.hero #area,.hero #invite{width:100%}}
+header{border-bottom:1px solid var(--line);margin-bottom:18px}
+header>a:last-child{color:var(--green);font-weight:650;text-underline-offset:3px}
+main{padding-bottom:32px}
+.hero{background:linear-gradient(135deg,#e3efda,#f1f6e8);border:1px solid #d8e5d0}
+.hero>p,.hero #share-note{margin-bottom:10px}
+.panel h2,.panel h3{margin-bottom:6px}
+.row input{flex:1 1 12rem;min-width:0}
+.row button{flex-shrink:0}
+input,button,select{min-height:44px;font-size:1rem}
+input[type=checkbox]{min-height:0;width:20px;height:20px;vertical-align:middle}
+input[type=file]{width:100%}
+input[type=datetime-local]{min-width:0;width:100%}
+label small{color:var(--muted)}
+.refund-preview{background:#edf5e6;border:1px solid #d8e7d1;border-radius:10px;padding:10px 12px;font-weight:750;color:var(--green)}
+.payment-summary{max-width:520px;background:#edf5e6;border:1px solid #d8e7d1;border-radius:14px;padding:16px;margin-top:12px}
+.payment-summary ul{padding-left:20px;margin:8px 0}
+.payment-summary strong{display:block;font-size:1.3rem;margin-bottom:6px}
+.auth-panel{width:min(100%,500px);margin:clamp(16px,5vw,56px) auto}
+.auth-panel form button{justify-self:stretch}
+.navigation-button{display:inline-flex;align-items:center;min-height:44px;padding:8px 13px;border-radius:9px;background:var(--green);color:white;text-decoration:none;font-weight:700}
+.support-section{margin-top:14px}
+.support-scroll{max-height:300px;overflow:auto;overflow-wrap:anywhere;padding-right:8px}
+.support-section h3{margin-top:12px}
+#account-actions{margin-top:0}
+#auth-switch{margin-top:12px}
+#auth-error{margin-top:10px}
+.stack>button,.order-panel form button{justify-self:start}
+.panel,.entry,#share-note{overflow-wrap:anywhere}
+dialog{max-height:calc(100dvh - 24px);overflow:auto}
+@media(max-width:520px){
+  header,main{width:calc(100% - 24px)}
+  header{min-height:60px;margin-bottom:12px}
+  .hero{padding:20px 16px;border-radius:17px}
+  .panel{padding:14px;border-radius:14px}
+  #area-form .row,#share .row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  #area,#share label,#invite{grid-column:1/-1}
+  #share .row button{grid-column:1/-1}
+  .bar .row{width:100%}
+  .bar .row button{flex:1 1 8rem}
+  #map{height:215px}
+}

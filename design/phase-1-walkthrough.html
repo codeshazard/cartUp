@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CartUp · Phase 1 walkthrough</title>
+<style>
+:root { color-scheme: light; --ink:#182720; --muted:#53635a; --green:#22533c; --line:#d9e2d8; --paper:#f5f7ef; --lime:#dff49e; }
+* { box-sizing:border-box; }
+body { margin:0; color:var(--ink); background:var(--paper); font:16px/1.55 system-ui,sans-serif; }
+main { max-width:1060px; margin:auto; padding:26px 22px 50px; }
+h1,h2,h3,p { margin:0; }
+header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-bottom:21px; }
+.brand { display:flex; gap:9px; align-items:center; font-size:1.25rem; font-weight:800; }
+.mark { background:var(--green); color:var(--lime); width:34px; height:34px; display:grid; place-items:center; border-radius:10px; }
+.intro { background:#e5efd9; border-radius:24px; padding:clamp(23px,5vw,53px); margin-bottom:25px; }
+h1 { font-size:clamp(2.25rem,6vw,4.65rem); line-height:1; letter-spacing:-.075em; max-width:14ch; margin-bottom:14px; }
+.intro p { max-width:57ch; }
+.muted { color:var(--muted); }
+.group { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0 18px; }
+button { cursor:pointer; font:inherit; font-weight:680; color:var(--ink); background:white; border:1px solid var(--line); border-radius:10px; padding:8px 13px; }
+button[aria-pressed=true], #next { background:var(--green); color:white; border-color:var(--green); }
+button:disabled { opacity:.45; cursor:default; }
+button:focus-visible, summary:focus-visible { outline:3px solid #55763c; outline-offset:3px; }
+.layout { display:grid; grid-template-columns: minmax(0,1fr) minmax(210px,290px); gap:15px; align-items:start; }
+.screen,.record { background:white; border:1px solid var(--line); border-radius:18px; padding:clamp(17px,3vw,27px); }
+.screen h2 { font-size:clamp(1.55rem,3vw,2.25rem); letter-spacing:-.045em; margin:6px 0 11px; line-height:1.1; }
+.status { color:var(--green); font-weight:750; }
+.status.red { color:#a12333; }
+.message { background:#f0f4e9; padding:12px 14px; border-radius:10px; margin:16px 0; white-space:pre-line; }
+.message[hidden] { display:none; }
+[hidden] { display:none !important; }
+.map { min-height:260px; position:relative; overflow:hidden; border-radius:14px; border:1px solid var(--line); background:linear-gradient(115deg,transparent 42%,#fff 43%,#fff 50%,transparent 51%),linear-gradient(15deg,transparent 38%,#fff 39%,#fff 47%,transparent 48%),repeating-linear-gradient(90deg,#dde8d4 0 48px,#e8efdf 48px 88px); }
+.pin { position:absolute; box-shadow:0 2px 8px #18272022; }
+.pin.host { top:20%; left:12%; color:#fff; background:var(--green); }
+.pin.request { top:65%; right:9%; color:#8a2330; background:#fff2f2; }
+.pin.present { top:45%; right:10%; color:#404e47; }
+.map-detail { margin-top:8px; }
+.map-actions { margin-top:9px; }
+.nav { display:flex; justify-content:space-between; margin-top:23px; gap:10px; }
+.record h3 { font-size:1.12rem; }
+.record dl { margin:8px 0 0; }
+.record dt { color:var(--muted); font-size:.875rem; margin-top:11px; }
+.record dd { font-weight:680; margin:0; }
+details { margin-top:20px; }
+summary { cursor:pointer; font-weight:700; }
+li { margin:6px 0; }
+@media(max-width:690px) { .layout { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header><p class="brand"><span class="mark" aria-hidden="true">C</span> CartUp</p><p class="muted">Phase 1 · Simulated order</p></header>
+  <section class="intro"><h1>See who’s ordering nearby.</h1><p>Open the nearby map, choose a host, and follow a shared grocery order from the buyer, host, or support side.</p></section>
+  <h2 id="scenario-label">Scenario</h2><div class="group" id="scenarios" role="group" aria-labelledby="scenario-label"></div>
+  <h2 id="role-label">View as</h2><div class="group" id="roles" role="group" aria-labelledby="role-label"></div>
+  <div class="layout">
+    <section class="screen" aria-labelledby="step-title">
+      <div aria-live="polite">
+        <p class="muted" id="progress"></p>
+        <p class="status" id="status"></p>
+        <h2 id="step-title"></h2>
+        <p id="description"></p>
+        <p class="message" id="message"></p>
+      </div>
+      <div class="group" id="location-actions" hidden>
+        <button id="allow-location">Use my location in demo</button><button id="choose-area">Use sample area</button>
+      </div>
+      <section id="nearby" aria-label="Sample nearby map" hidden>
+        <div class="map">
+          <button class="pin host" id="host-pin">Arjun · Ordering</button>
+          <button class="pin present" id="present-pin">Nearby member</button>
+          <button class="pin request" id="request-pin">Looking for a host</button>
+        </div>
+        <p class="muted map-detail" id="map-detail" role="status"></p>
+        <div class="group map-actions">
+          <button id="open-room" hidden>Open Arjun’s room</button>
+          <button id="ask-host">Ask for a host</button>
+        </div>
+      </section>
+      <div class="nav"><button id="back">Back</button><button id="next">Next step</button></div>
+    </section>
+    <aside class="record"><h3>Order details</h3><dl>
+      <dt>Store</dt><dd>Instamart</dd>
+      <dt>Pickup</dt><dd id="pickup"></dd>
+      <dt>Maya’s payment</dt><dd id="payment"></dd>
+      <dt>Report</dt><dd id="report"></dd>
+    </dl></aside>
+  </div>
+  <details><summary>Agreed rules and pilot decisions</summary>
+    <ul>
+      <li>The host handles item changes directly with the affected buyer. Any buyer whose total increases approves the new total before the store order is placed.</li>
+      <li>The map uses sample data. In the live design, show approximate presence for people who choose to appear nearby, and pin an active order to its stated pickup point. Location permission and visibility to other people are separate choices.</li>
+      <li>The host has two minutes from locking the room to place the order and post confirmation. A missed deadline closes the room and starts buyer refunds. If the website caused the failure, remove the host reliability penalty. The host can request any store-order refund through the merchant. A ₹10 voucher is optional goodwill.</li>
+      <li>Buyers can inspect their items before sharing their personal pickup code. Completed orders remain in history with access to the host and reporting.</li>
+      <li>Either side can report at pickup or within three hours of confirmed pickup. For a missed pickup, the window starts at the end of the agreed pickup slot. An unresolved report goes to support 12 hours after filing. Safety concerns go straight to support.</li>
+      <li>If a report arrives before settlement is released, only that buyer’s payout stays pending. A report after release can still be reviewed. Any refund then follows the post-payout process.</li>
+    </ul>
+  </details>
+</main>
+<script>
+const step = (status, title, payment, views, message = '', report = 'None') => ({ status, title, payment, views, message, report });
+const setup = [
+  step('Location', 'Find orders in your area', 'No payment', [
+    'Maya can allow location access to center the map or choose an area herself. This prototype uses a sample area for both paths.',
+    'Arjun uses the same map to see nearby members and requests. He can choose whether to appear nearby.',
+    'The demo uses sample locations and does not request browser permissions.'
+  ]),
+  step('Nearby', 'See who’s around and who’s ordering', 'No payment', [
+    'Maya can select Arjun’s green pin, check the pickup point, and open his chatroom. If there’s no suitable order, she can post a red request.',
+    'Arjun’s open order appears in green. Red requests show where someone is looking for a host.',
+    'The map shows sample presence and listings. There is no support case at this stage.'
+  ]),
+  step('Looking for a host', 'Anyone ordering?', 'No payment', [
+    'Maya posts a red request for an Instamart order. She can wait for a host or start the order herself.',
+    'Arjun sees Maya’s request and decides to start an order.',
+    'There is no support case at this stage.'
+  ], 'Maya · Anyone ordering from Instamart tonight?'),
+  step('Room open', 'Arjun is ordering', 'No payment', [
+    'Maya checks the pickup point and time, joins the room, and shares links for milk and bread.',
+    'Arjun opens a green order room, sets the pickup details, and asks everyone to share product links.',
+    'The pickup agreement and item messages are available if this order is later reported.'
+  ], 'Arjun · Main gate, 9:00–9:20 pm. Drop your item links here.'),
+  step('Cart confirmed', 'Maya pays ₹140', '₹140 collected · host payout pending', [
+    'Maya checks her milk and bread, views the order summary, and pays ₹140 in one simulated checkout.',
+    'Arjun checks availability, confirms Maya’s total, and sees that she has paid. He is responsible for paying the store at checkout.',
+    'The approved item list, amounts, and total are recorded for this buyer.'
+  ], 'Checkout example\nMilk, bread and agreed charges · ₹140 total'),
+  step('Room locked', 'The two-minute clock starts', '₹140 collected · host payout pending', [
+    'Maya sees the room is locked at 8:25 pm. She can follow the order status while Arjun checks out.',
+    'Arjun locks the room with the store cart ready. He has until 8:27 pm to buy the items and share the order confirmation.',
+    'The room records the lock time, proof deadline, and confirmed buyer totals.'
+  ])
+];
+const proof = step('Order placed', 'The store order is confirmed', '₹140 collected · host payout pending', [
+  'Maya sees the proof in chat and checks the agreed pickup time.',
+  'Arjun pays the store and posts the order confirmation before the deadline. The pilot uses sample proof with personal details omitted.',
+  'The order record shows when the host posted proof and which buyer cart was confirmed.'
+], 'Arjun · Order confirmed at 8:26 pm. See you at the main gate.');
+const scenarios = [
+  { label:'Successful pickup', steps:[...setup, proof,
+    step('Pickup confirmed', 'Maya checks her items and shares the code', '₹140 released for host settlement', [
+      'Maya checks the milk and bread at 9:05 pm and shares her personal pickup code. She can report an ordinary issue until 12:05 am.',
+      'Arjun enters Maya’s code. Her payout is released for settlement, and other buyers complete their handoffs separately.',
+      'The order history records the handoff time and payment status. There is no active report.'
+    ], 'Sample pickup code · 6842')
+  ]},
+  { label:'Missed proof deadline', steps:[...setup,
+    step('Room closed', 'The deadline passes without proof', '₹140 refund initiated', [
+      'At 8:27 pm, Maya sees that the room closed and her refund was initiated. She can track it from order history.',
+      'Arjun misses the deadline. An unsuccessful order is recorded in his reliability history. If he placed the order and our website failed, he can send proof from order history for review.',
+      'Check the proof submission and site logs if the host reports a website failure. Clear any host penalty caused by the site. The host still seeks any store-order refund from the merchant.'
+    ], 'System · No confirmation arrived by 8:27 pm. Buyer refunds started.')
+  ]},
+  { label:'Wrong item reported', steps:[...setup, proof,
+    step('Report open', 'Maya reports the wrong bread at pickup', '₹140 collected · host payout pending', [
+      'Maya checks the bag at 9:10 pm and sees the bread is wrong. She keeps the code private and files a report. She accepts the milk and messages Arjun about the bread.',
+      'Arjun can propose a correction or price adjustment. If they agree, both confirm it in the order.',
+      'The report records the item, the buyer’s description, and the 9:10 pm filing time. The 12-hour resolution deadline is 9:10 am.'
+    ], 'Maya · The milk is right, but this isn’t the bread I approved.', 'Open · resolve by 9:10 am'),
+    step('Escalated', 'Support takes over after 12 hours', '₹140 collected · host payout pending', [
+      'Maya sees that support is reviewing the issue. She can add a photo of the item.',
+      'Arjun can add the merchant receipt and explain what happened. The report affects Maya’s payment only.',
+      'Review the approved cart, receipt, pickup details, and messages. Ask either side for details if the order record is incomplete.'
+    ], '', 'With support'),
+    step('Case resolved', 'Support records a partial refund', '₹40 refund initiated · ₹100 released for host settlement', [
+      'Maya sees a ₹40 refund for the wrong bread and the reason for the decision.',
+      'Arjun sees the decision and that ₹100 has been released for settlement for the items and charges that still apply.',
+      'In this example, the receipt and item photo support refunding the ₹40 bread while paying the host the remaining ₹100. Record the reason and notify both people.'
+    ], '', 'Closed · partial refund')
+  ]}
+];
+const roles = ['Buyer', 'Host', 'Support'];
+let scenario = 0;
+let role = 0;
+let position = 0;
+let enteredFromMap = false;
+const byId = id => document.getElementById(id);
+function renderChoices(id, labels, current, select) {
+  const group = byId(id);
+  labels.forEach((label, index) => {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.addEventListener('click', () => select(index));
+    group.append(button);
+  });
+  updateChoices(id, current);
+}
+function updateChoices(id, active) {
+  Array.from(byId(id).children).forEach((button, index) => button.setAttribute('aria-pressed', index === active));
+}
+function render() {
+  const steps = scenarios[scenario].steps;
+  const current = steps[position];
+  updateChoices('scenarios', scenario);
+  updateChoices('roles', role);
+  byId('progress').textContent = 'Step ' + (position + 1) + ' of ' + steps.length;
+  byId('status').textContent = current.status;
+  byId('status').classList.toggle('red', ['Looking for a host', 'Room closed', 'Report open', 'Escalated'].includes(current.status));
+  byId('step-title').textContent = current.title;
+  byId('description').textContent = current.views[role];
+  byId('message').textContent = current.message;
+  byId('message').hidden = !current.message;
+  byId('location-actions').hidden = position !== 0;
+  byId('nearby').hidden = position !== 1;
+  byId('next').hidden = position < 2;
+  byId('pickup').textContent = position < 3 ? 'To be agreed' : 'Main gate · 9:00–9:20 pm';
+  byId('payment').textContent = current.payment;
+  byId('report').textContent = current.report;
+  byId('back').disabled = position === 0;
+  byId('next').textContent = position === steps.length - 1 ? 'Replay scenario' : 'Next step';
+}
+function showMap(message) {
+  position = 1;
+  enteredFromMap = false;
+  byId('map-detail').textContent = message;
+  byId('open-room').hidden = true;
+  render();
+}
+renderChoices('scenarios', scenarios.map(item => item.label), scenario, index => { scenario = index; position = 0; enteredFromMap = false; render(); });
+renderChoices('roles', roles, role, index => { role = index; render(); });
+byId('allow-location').addEventListener('click', () => showMap('Location allowed in the demo · Sample neighbourhood'));
+byId('choose-area').addEventListener('click', () => showMap('Area selected manually · Sample neighbourhood'));
+byId('host-pin').addEventListener('click', () => {
+  byId('map-detail').textContent = 'Arjun · Instamart · Main gate pickup from 9:00 to 9:20 pm';
+  byId('open-room').hidden = false;
+});
+byId('present-pin').addEventListener('click', () => {
+  byId('map-detail').textContent = 'A nearby member is visible in this area and has no open order.';
+  byId('open-room').hidden = true;
+});
+byId('request-pin').addEventListener('click', () => {
+  byId('map-detail').textContent = 'Someone nearby is looking for an Instamart host.';
+  byId('open-room').hidden = true;
+});
+byId('open-room').addEventListener('click', () => { enteredFromMap = true; position = 3; render(); });
+byId('ask-host').addEventListener('click', () => { enteredFromMap = false; position = 2; render(); });
+byId('back').addEventListener('click', () => {
+  position = Math.max(0, position - (enteredFromMap && position === 3 ? 2 : 1));
+  render();
+});
+byId('next').addEventListener('click', () => { position = (position + 1) % scenarios[scenario].steps.length; render(); });
+render();
+</script>
+</body>
+</html>

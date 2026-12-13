@@ -1,0 +1,178 @@
+import { randomInt } from 'node:crypto';
+
+const hour = 3600000;
+export function validProofImage(value) {
+  if (typeof value !== 'string' || value.length > 1400000) return false;
+  const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return false;
+  const bytes = Buffer.from(match[2], 'base64');
+  if (bytes.length < 24 || bytes.length > 1000000 || bytes.toString('base64') !== match[2]) return false;
+  if (match[1] === 'png') {
+    if (bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' || bytes.toString('ascii', 12, 16) !== 'IHDR') return false;
+    let offset = 8;
+    let imageData = false;
+    while (offset + 12 <= bytes.length) {
+      const size = bytes.readUInt32BE(offset);
+      const type = bytes.toString('ascii', offset + 4, offset + 8);
+      offset += size + 12;
+      if (offset > bytes.length) return false;
+      if (type === 'IDAT' && size) imageData = true;
+      if (type === 'IEND') return imageData && !size && offset === bytes.length;
+    }
+    return false;
+  }
+  if (match[1] === 'jpeg') return bytes.subarray(0, 3).toString('hex') === 'ffd8ff' &&
+    bytes.includes(Buffer.from([0xff, 0xda])) && bytes.subarray(-2).toString('hex') === 'ffd9';
+  return bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' &&
+    bytes.readUInt32LE(4) + 8 === bytes.length && ['VP8 ', 'VP8L', 'VP8X'].includes(bytes.toString('ascii', 12, 16));
+}
+const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+const insist = (condition, message) => { if (!condition) fail(409, message); };
+const isHost = (room, member) => room.hostId === member.id;
+const totalFor = (room, id) => room.items.filter(item => item.buyer === id && item.status === 'Agreed')
+  .reduce((sum, item) => sum + item.paise, 0);
+export function checkoutAmount(room, member) {
+  insist(!isHost(room, member), 'Only a buyer can pay.');
+  mayEditCart(room, member.id);
+  const items = room.items.filter(item => item.buyer === member.id);
+  insist(items.length && items.every(item => item.status === 'Agreed'), 'Agree to every item total before paying.');
+  const amount = totalFor(room, member.id);
+  insist(amount > 0, 'The amount must be positive.');
+  return amount;
+}
+
+export function updateOrder(room, now = Date.now()) {
+  room.stage ??= 'open';
+  room.payments ??= [];
+  if (room.stage === 'locked' && now >= room.deadline) {
+    room.stage = 'expired';
+    room.hostFlag = 'Missed order confirmation deadline';
+    for (const payment of room.payments) settle(payment, 0);
+  }
+  for (const payment of room.payments) {
+    const report = payment.report;
+    if (report?.status === 'open' && now >= report.deadline) report.status = 'escalated';
+  }
+}
+function settle(payment, payout) {
+  payment.payout = payout;
+  payment.refund = payment.amount - payout;
+  payment.status = payout === 0 ? 'Refunded' : payout === payment.amount ? 'Paid to host' : 'Partially refunded';
+}
+function readablePayment(payment, buyer) {
+  const { code, attempts, ...fields } = payment;
+  return { ...fields, ...(buyer && payment.status === 'Held' && !payment.report ? { code } : {}) };
+}
+export function orderView(room, member) {
+  return {
+    stage: room.stage, deadline: room.deadline, proof: room.proof, hostFlag: room.hostFlag,
+    payments: room.payments.filter(payment => isHost(room, member) || payment.buyer === member.id)
+      .map(payment => readablePayment(payment, room.stage === 'placed' && payment.buyer === member.id))
+  };
+}
+export function mayEditCart(room, buyer) {
+  insist(room.stage === 'open', 'This room has closed its cart.');
+  insist(!room.payments.some(payment => payment.buyer === buyer), 'This buyer has already paid the agreed total.');
+}
+function participantPayment(room, member, data) {
+  const buyer = isHost(room, member) ? data.buyer : member.id;
+  const payment = room.payments.find(entry => entry.buyer === buyer);
+  insist(payment, 'This buyer has no simulated payment.');
+  return payment;
+}
+function outcome(payment, amount, reason) {
+  insist(Number.isInteger(amount) && amount >= 0 && amount <= payment.amount, 'Enter a payout between zero and the amount paid.');
+  const note = typeof reason === 'string' ? reason.trim() : '';
+  insist(note.length > 0 && note.length <= 500, 'Enter a decision or proposal note up to 500 characters.');
+  return { amount, note };
+}
+function resolve(payment, decision) {
+  settle(payment, decision.amount);
+  payment.report.status = 'resolved';
+  payment.report.decision = decision;
+}
+export function supportCases(room) {
+  return room.payments.filter(payment => payment.report?.status === 'escalated').map(payment => ({
+    ...readablePayment(payment, false), room: room.id, store: room.store, host: room.host, pickup: room.pickup,
+    time: room.time, proof: room.proof, messages: room.messages,
+    items: room.items.filter(item => item.buyer === payment.buyer)
+  }));
+}
+export function decide(room, data) {
+  const payment = room.payments.find(entry => entry.buyer === data.buyer);
+  insist(payment?.report?.status === 'escalated', 'This report is no longer waiting for support.');
+  resolve(payment, outcome(payment, data.amount, data.note));
+}
+
+export function orderAction(room, member, data, now = Date.now()) {
+  const host = isHost(room, member);
+  switch (data.action) {
+    case 'pay': {
+      const amount = checkoutAmount(room, member);
+      insist(amount === data.amount, 'Review the latest total before paying.');
+      room.payments.push({ buyer: member.id, name: member.name, amount, status: 'Held',
+        code: String(randomInt(100000, 1000000)), attempts: 0 });
+      break;
+    }
+    case 'lock':
+      insist(host && room.stage === 'open', 'Only the host can lock an open room.');
+      insist(room.payments.length > 0 && room.items.every(item => room.payments.some(payment => payment.buyer === item.buyer)),
+        'Every buyer with requested items needs to pay before locking.');
+      room.stage = 'locked';
+      room.deadline = now + 120000;
+      break;
+    case 'proof':
+      insist(host && room.stage === 'locked' && now < room.deadline, 'The two-minute proof window has ended.');
+      insist(typeof data.reference === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(data.reference.trim()) && /\d/.test(data.reference),
+        'Enter the order ID exactly as shown by the store. Use 3–64 letters, numbers, hyphens or underscores, including at least one number.');
+      insist(validProofImage(data.image), 'Attach a valid PNG, JPEG, or WebP screenshot up to 1 MB.');
+      room.proof = { reference: data.reference.trim(), image: data.image, placedAt: now };
+      room.stage = 'placed';
+      break;
+    case 'handoff': {
+      insist(host && room.stage === 'placed', 'Only the host can confirm pickup after placement.');
+      const payment = participantPayment(room, member, data);
+      insist(payment.status === 'Held' && !payment.report, 'A report or previous decision already controls this payment.');
+      insist(payment.attempts < 8, 'Too many attempts. Use the order report to resolve pickup.');
+      if (data.code !== payment.code) {
+        payment.attempts++;
+        return 'That code did not match.';
+      }
+      payment.handoffAt = now;
+      settle(payment, payment.amount);
+      break;
+    }
+    case 'report': {
+      insist(room.stage === 'placed', 'Reports are available after the order is placed.');
+      const payment = participantPayment(room, member, data);
+      insist(!payment.report, 'This payment already has a report.');
+      const note = outcome(payment, 0, data.note).note;
+      const safety = data.safety === true;
+      const anchor = payment.handoffAt || room.pickupEnds || room.proof.placedAt + 24 * hour;
+      insist(safety || now <= anchor + 3 * hour, 'The three-hour reporting window has ended.');
+      payment.report = { note, from: member.name, opened: now, deadline: now + 12 * hour, status: safety ? 'escalated' : 'open', messages: [] };
+      break;
+    }
+    case 'case-message':
+    case 'propose':
+    case 'agree': {
+      const payment = participantPayment(room, member, data);
+      const report = payment.report;
+      insist(report && report.status !== 'resolved', 'There is no unresolved report for this payment.');
+      if (data.action === 'case-message') {
+        insist(report.messages.length < 100, 'This report has reached its message limit.');
+        report.messages.push({ from: member.name, note: outcome(payment, 0, data.note).note });
+      } else if (data.action === 'propose') {
+        insist(report.status === 'open', 'Support is reviewing this report.');
+        report.proposal = { ...outcome(payment, data.amount, data.note), from: member.id };
+      } else {
+        const proposal = report.proposal;
+        insist(report.status === 'open' && proposal && proposal.from !== member.id &&
+          proposal.amount === data.amount && proposal.note === data.note, 'Review and confirm the latest proposal.');
+        resolve(payment, proposal);
+      }
+      break;
+    }
+    default: fail(400, 'Unknown room action.');
+  }
+}

@@ -1,0 +1,11 @@
+node_modules/
+.vercel/
+.env*
+*.sqlite*
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.pem
+*.key
+start-atlas.ps1
