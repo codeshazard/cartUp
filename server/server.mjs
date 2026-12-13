@@ -362,6 +362,10 @@ function apiUrl(input) {
   return url;
 }
 
+function homeRedirect(url, method) {
+  return (method === 'GET' || method === 'HEAD') && url.pathname === '/' ? '/index.html' + url.search : null;
+}
+
 const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -372,6 +376,11 @@ const server = createServer(async (req, res) => {
   if (file && req.method === 'GET') {
     res.setHeader('Content-Type', file.type);
     return res.end(file.body);
+  }
+  const destination = homeRedirect(url, req.method);
+  if (destination) {
+    res.writeHead(302, { Location: destination, 'Cache-Control': 'no-store' });
+    return res.end();
   }
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
@@ -384,6 +393,8 @@ const server = createServer(async (req, res) => {
 });
 export async function handleWeb(request) {
   const url = apiUrl(request.url);
+  const destination = homeRedirect(url, request.method);
+  if (destination) return new Response(null, { status: 302, headers: { Location: destination, 'Cache-Control': 'no-store' } });
   const req = {
     method: request.method,
     headers: Object.fromEntries(request.headers),
