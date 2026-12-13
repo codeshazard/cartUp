@@ -10,7 +10,7 @@ const razorpay = createRazorpayTest(process.env.RAZORPAY_KEY_ID, process.env.RAZ
 const checkoutInFlight = new Set();
 
 const db = await connectDatabase();
-const staticFiles = new Map([
+const staticFiles = process.env.VERCEL ? new Map() : new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/scripts/app.js', ['scripts/app.js', 'text/javascript; charset=utf-8']],
   ['/scripts/checkout.js', ['scripts/checkout.js', 'text/javascript; charset=utf-8']],
@@ -351,12 +351,23 @@ async function api(req, url) {
   return { room: memberView(room, member.token) };
 }
 
+function apiUrl(input) {
+  const url = new URL(input, 'http://localhost');
+  if (url.pathname !== '/api/gateway') return url;
+  const route = url.searchParams.get('route');
+  if (route && /^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/i.test(route)) {
+    url.pathname = '/api/' + route;
+    url.searchParams.delete('route');
+  }
+  return url;
+}
+
 const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   const gatewayPolicy = razorpay ? "; script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://api.razorpay.com https://checkout.razorpay.com" : '';
   res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" + gatewayPolicy);
-  const url = new URL(req.url, 'http://localhost');
+  const url = apiUrl(req.url);
   const file = staticFiles.get(url.pathname);
   if (file && req.method === 'GET') {
     res.setHeader('Content-Type', file.type);
@@ -372,9 +383,7 @@ const server = createServer(async (req, res) => {
   }
 });
 export async function handleWeb(request) {
-  const url = new URL(request.url);
-  const route = url.searchParams.get('route');
-  if (url.pathname === '/api/gateway' && route) url.pathname = '/api/' + route;
+  const url = apiUrl(request.url);
   const req = {
     method: request.method,
     headers: Object.fromEntries(request.headers),
