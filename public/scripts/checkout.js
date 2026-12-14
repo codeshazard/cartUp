@@ -71,6 +71,7 @@ export async function proofData(file) {
     reader.readAsDataURL(file);
   });
 }
+const pickupChecks = new Set();
 function caseCard(room, payment, action) {
   const card = element('article');
   card.className = 'order-card';
@@ -85,7 +86,30 @@ function caseCard(room, payment, action) {
     card.append(element('p', 'Check your items before sharing your pickup code.'), code);
   }
   if (!report) {
-    if (room.me.host && payment.status === 'Held') card.append(form('Confirm pickup', [input('code', 'Buyer’s pickup code', { inputMode: 'numeric', maxLength: 6 })], data => send('handoff', data)));
+    if (room.me.host && payment.status === 'Held') {
+      const checklist = element('fieldset');
+      checklist.className = 'pickup-checklist';
+      checklist.append(element('legend', 'Items for ' + payment.name));
+      const items = room.items.filter(item => item.buyer === payment.buyer && item.status === 'Agreed');
+      for (const item of items) {
+        const row = input('checkedItem', item.quantity + ' × ' + item.name, {
+          type: 'checkbox', value: item.id, checked: pickupChecks.has(item.id)
+        });
+        row.querySelector('input').addEventListener('change', event => {
+          if (event.target.checked) pickupChecks.add(item.id);
+          else pickupChecks.delete(item.id);
+        });
+        if (item.link || item.hasImage) {
+          const link = element('a', 'View request');
+          link.href = '#item-' + item.id;
+          link.addEventListener('click', () => document.getElementById('cart-switch').click());
+          row.append(link);
+        }
+        checklist.append(row);
+      }
+      card.append(form('Confirm pickup', [checklist, input('code', 'Buyer’s pickup code', { inputMode: 'numeric', maxLength: 6 })],
+        data => send('handoff', { code: data.code, checkedItems: items.filter(item => pickupChecks.has(item.id)).map(item => item.id) })));
+    }
     const details = element('details');
     details.append(element('summary', 'Report a problem'), form('File report', [
       input('note', 'What happened?', { maxLength: 500 }),
@@ -114,8 +138,10 @@ function caseCard(room, payment, action) {
   return card;
 }
 export function updateClock(room) {
-  const seconds = room?.stage === 'locked' ? Math.max(0, Math.ceil((room.deadline - Date.now()) / 1000)) : null;
-  $('clock').textContent = seconds === null ? '' : 'Time to post proof · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  const deadline = room?.stage === 'locked' ? room.deadline : room?.stage === 'open' ? room.placementDeadline : null;
+  const seconds = deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : null;
+  const label = room?.stage === 'locked' ? 'Time to post proof' : 'Time to place and confirm order';
+  $('clock').textContent = seconds === null ? '' : label + ' · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 let shown = '';
 let checkoutScript;
@@ -147,11 +173,12 @@ async function gatewayCheckout(action, amount) {
   if (callback) await action({ action: 'gateway-check', callback });
 }
 export function renderCheckout(room, action) {
-  const signature = JSON.stringify([room.stage, room.payments, room.items, room.proof?.shareUrl || room.proof?.reference, room.hostRating, room.gatewayTest, room.checkoutPending]);
+  const signature = JSON.stringify([room.stage, room.closed, room.payments, room.items, room.proof?.shareUrl || room.proof?.reference, room.hostRating, room.gatewayTest, room.checkoutPending]);
   if (signature === shown) return;
   shown = signature;
   $('order-flow').hidden = false;
   const labels = { open: 'Cart open', locked: 'Room locked · waiting for confirmation', placed: 'Store order placed', expired: 'Room closed · refunds simulated' };
+  if (room.stage === 'placed' && room.closed) labels.placed = 'Room closed · all transactions settled';
   $('order-status').textContent = labels[room.stage] + (room.hostFlag ? ' · ' + room.hostFlag : '');
   updateClock(room);
   const controls = $('order-controls');
@@ -191,8 +218,10 @@ export function renderCheckout(room, action) {
       async data => action({ action: 'proof', reference: data.reference, image: await proofData(data.image) })));
     }
   } else if (room.stage === 'expired') {
-    controls.append(element('p', 'The host missed the two-minute proof deadline. The room closed and held test payments were marked refunded.'));
-    if (!room.me.host && room.payments.length) {
+    const reason = room.closeReason === 'placement-timeout' ? 'The 30-minute order window ended before proof was posted.' :
+      'The host missed the proof deadline.';
+    controls.append(element('p', reason + ' The room closed and any held test payments were marked refunded.'));
+    if (!room.me.host && room.deadline && room.payments.length) {
       controls.append(room.hostRating ? element('p', 'Your host rating · ' + room.hostRating + '/5') :
         form('Rate host', [input('rating', 'Rating from 1 to 5', { type: 'number', min: '1', max: '5', step: '1' })],
           data => action({ action: 'rate-host', rating: Number(data.rating) })));

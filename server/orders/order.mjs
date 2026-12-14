@@ -1,6 +1,9 @@
 import { randomInt } from 'node:crypto';
 
 const hour = 3600000;
+export const placementDeadline = room => room.created + 30 * 60 * 1000;
+export const roomClosed = room => room.stage === 'expired' || (room.stage === 'placed' &&
+  Boolean(room.payments?.length) && room.payments.every(payment => payment.status !== 'Held'));
 export function validProofImage(value) {
   if (typeof value !== 'string' || value.length > 1400000) return false;
   const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
@@ -44,9 +47,13 @@ export function checkoutAmount(room, member) {
 export function updateOrder(room, now = Date.now()) {
   room.stage ??= 'open';
   room.payments ??= [];
-  if (room.stage === 'locked' && now >= room.deadline) {
+  const proofExpired = room.stage === 'locked' && now >= room.deadline;
+  const placementExpired = ['open', 'locked'].includes(room.stage) && now >= placementDeadline(room);
+  if (proofExpired || placementExpired) {
+    room.closeReason = placementExpired && (!proofExpired || room.deadline >= placementDeadline(room))
+      ? 'placement-timeout' : 'proof-timeout';
+    if (room.stage === 'locked') room.hostFlag = 'Missed order confirmation deadline';
     room.stage = 'expired';
-    room.hostFlag = 'Missed order confirmation deadline';
     for (const payment of room.payments) settle(payment, 0);
   }
   for (const payment of room.payments) {
@@ -107,6 +114,7 @@ export function decide(room, data) {
 
 export function orderAction(room, member, data, now = Date.now()) {
   const host = isHost(room, member);
+  updateOrder(room, now);
   switch (data.action) {
     case 'pay': {
       const amount = checkoutAmount(room, member);
@@ -120,10 +128,10 @@ export function orderAction(room, member, data, now = Date.now()) {
       insist(room.payments.length > 0 && room.items.every(item => room.payments.some(payment => payment.buyer === item.buyer)),
         'Every buyer with requested items needs to pay before locking.');
       room.stage = 'locked';
-      room.deadline = now + 120000;
+      room.deadline = Math.min(now + 120000, placementDeadline(room));
       break;
     case 'rate-host': {
-      insist(!host && room.stage === 'expired' && room.payments.some(payment => payment.buyer === member.id),
+      insist(!host && room.stage === 'expired' && room.deadline && room.payments.some(payment => payment.buyer === member.id),
         'Only paid buyers can rate a missed confirmation.');
       insist(Number.isInteger(data.rating) && data.rating >= 1 && data.rating <= 5, 'Choose a rating from 1 to 5.');
       room.hostRatings ??= {};
@@ -155,6 +163,10 @@ export function orderAction(room, member, data, now = Date.now()) {
       insist(host && room.stage === 'placed', 'Only the host can confirm pickup after placement.');
       const payment = participantPayment(room, member, data);
       insist(payment.status === 'Held' && !payment.report, 'A report or previous decision already controls this payment.');
+      const items = room.items.filter(item => item.buyer === payment.buyer && item.status === 'Agreed');
+      const checked = new Set(Array.isArray(data.checkedItems) ? data.checkedItems : []);
+      insist(checked.size === items.length && items.every(item => checked.has(item.id)),
+        'Check every item for this buyer before confirming pickup.');
       insist(payment.attempts < 8, 'Too many attempts. Use the order report to resolve pickup.');
       if (data.code !== payment.code) {
         payment.attempts++;

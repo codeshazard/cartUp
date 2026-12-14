@@ -4,7 +4,7 @@ import { randomUUID, randomBytes, scrypt, timingSafeEqual, createHash } from 'no
 import { promisify } from 'node:util';
 import { connectDatabase } from './storage/database.mjs';
 import { networkInterfaces } from 'node:os';
-import { checkoutAmount, decide, mayEditCart, orderAction, orderView, supportCases, updateOrder, validProofImage } from './orders/order.mjs';
+import { checkoutAmount, decide, mayEditCart, orderAction, orderView, placementDeadline, roomClosed, supportCases, updateOrder, validProofImage } from './orders/order.mjs';
 import { createRazorpayTest } from './payments/razorpay.mjs';
 const razorpay = createRazorpayTest(process.env.RAZORPAY_KEY_ID, process.env.RAZORPAY_KEY_SECRET);
 const checkoutInFlight = new Set();
@@ -77,7 +77,7 @@ function location(data) {
 }
 function publicRoom(room) {
   const { id, store, area, point, pickup, time, host, created, listed, stage } = room;
-  return { id, store, area, point, pickup, time, host, created, listed, stage, canJoin: roomAcceptsBuyers(room) };
+  return { id, store, area, point, pickup, time, host, created, listed, stage, closed: roomClosed(room), closeReason: room.closeReason, placementDeadline: placementDeadline(room), canJoin: roomAcceptsBuyers(room) };
 }
 const storedBody = Symbol('stored room body');
 function decodeRoom(row) {
@@ -155,7 +155,7 @@ function nearby(entry, area, point) {
   return point && entry.point && Math.abs(entry.point.lat - point.lat) <= .02 && Math.abs(entry.point.lon - point.lon) <= .02;
 }
 function roomAcceptsBuyers(room, now = Date.now()) {
-  return room.stage === 'open' && room.created > now - day &&
+  return room.stage === 'open' && now < placementDeadline(room) &&
     (room.pickupEnds === undefined ? !room.listed : room.pickupEnds > now);
 }
 function checkCapacity(list, max) {
@@ -224,9 +224,7 @@ async function api(req, url) {
         return room;
       });
       const active = rooms.filter(room =>
-        (room.stage === 'open' && room.created > Date.now() - day) || room.stage === 'locked' ||
-        (room.stage === 'placed' && room.payments.some(payment =>
-          payment.status === 'Held' || (payment.report && payment.report.status !== 'resolved'))));
+        room.stage !== 'expired' && !roomClosed(room));
       return { cases: url.searchParams.has('activity') ? [] : rooms.flatMap(supportCases), active: active.map(room => ({
         ...publicRoom(room), entries: room.items.length, messages: room.messages.length, people: room.members.length
       })) };
@@ -339,6 +337,8 @@ async function api(req, url) {
         if (!orderId) {
           orderId = await razorpay.order(amount, member.id);
           const latest = await reload();
+          updateOrder(latest);
+          checkoutAmount(latest, member);
           (latest.gatewayOrders ??= {})[member.id] = orderId;
           await save(latest);
         }
@@ -356,7 +356,7 @@ async function api(req, url) {
   }
   if (data.action === 'pay' && (razorpay || room.gatewayOrders?.[member.id])) fail(409, 'Use the Razorpay test checkout.');
   if (data.action === 'message') {
-    if (room.stage === 'expired') fail(409, 'This room closed when the proof deadline passed.');
+    if (roomClosed(room)) fail(409, 'This room is closed.');
     checkCapacity(room.messages, 300);
     room.messages.push({ id: randomUUID(), name: member.name, text: required(data.text, 500, 'Message') });
   } else if (data.action === 'item') {

@@ -178,6 +178,41 @@ async function action(data) {
     return result;
 }
 const itemPhotos = new Map();
+function renderShoppingSummary(room) {
+  const summary = $('shopping-summary');
+  const groups = new Map();
+  if (room.me.host) for (const item of room.items) {
+    if (item.status !== 'Agreed') continue;
+    const key = item.link && !item.hasImage ? item.link : item.id;
+    const group = groups.get(key) || { item, quantity: 0 };
+    group.quantity += item.quantity;
+    groups.set(key, group);
+  }
+  summary.hidden = !groups.size;
+  if (summary.hidden) return;
+  const list = el('ul', '');
+  for (const { item, quantity } of groups.values()) {
+    const line = el('li', quantity + ' × ');
+    const product = el('a', item.name);
+    product.href = item.link || '#item-' + item.id;
+    if (item.link) {
+      product.target = '_blank';
+      product.rel = 'noopener noreferrer';
+    }
+    line.append(product);
+    if (item.hasImage) {
+      const preview = el('a', ' Screenshot');
+      preview.href = '#item-' + item.id;
+      preview.addEventListener('click', () => {
+        const details = document.getElementById('item-' + item.id)?.querySelector('details');
+        if (details) details.open = true;
+      });
+      if (item.link) line.append(preview);
+    }
+    list.append(line);
+  }
+  summary.replaceChildren(el('h3', 'Shopping list'), el('p', 'Agreed requests across all buyers.'), list);
+}
 function showRoom(next) {
   room = next;
   $('room-type').textContent = (room.listed ? 'Nearby order' : 'Invite-only room') + ' · ' + room.area;
@@ -186,9 +221,10 @@ function showRoom(next) {
   $('invite').value = location.href;
   $('share-note').hidden = !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   $('join').hidden = Boolean(room.me) || !room.canJoin;
-  $('share').hidden = $('room-body').hidden = !room.me;
+  $('room-body').hidden = !room.me;
+  $('share').hidden = !room.me || !room.canJoin;
   if (!room.me) return;
-  $('message-form').hidden = room.stage === 'expired';
+  $('message-form').hidden = room.closed;
   renderCheckout(room, action);
   $('members').textContent = room.people.map(person => person.name).join(', ');
   const messages = JSON.stringify(room.messages);
@@ -204,6 +240,7 @@ function showRoom(next) {
   const items = JSON.stringify([room.items, room.stage, room.checkoutPending, room.payments.map(payment => payment.buyer)]);
   if (items === shownItems) return;
   shownItems = items;
+  renderShoppingSummary(room);
   $('item-form').hidden = room.me.host || room.stage !== 'open' || room.checkoutPending || room.payments.length > 0;
   const totals = new Map();
   let agreed = 0, pending = 0, unpriced = 0;
@@ -222,6 +259,7 @@ function showRoom(next) {
   }
   $('items').replaceChildren(...room.items.map(item => {
     const card = el('article', '', 'entry');
+    card.id = 'item-' + item.id;
     card.append(el('strong', item.name));
     const link = el('a', 'Open product ↗');
     if (item.link) {

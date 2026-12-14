@@ -102,3 +102,7 @@ dialog{max-height:calc(100dvh - 24px);overflow:auto}
   .bar .row button{flex:1 1 8rem}
   #map{height:215px}
 }
+
+.pickup-checklist{min-width:0;margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+.pickup-checklist label{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:5px 0}
+.pickup-checklist input{order:-1}

@@ -43,7 +43,7 @@
       <section class="panel" id="chat-panel"><h2>Room chat</h2><p id="members"></p><div id="messages" tabindex="0" role="log" aria-label="Room chat"></div>
         <form id="message-form" class="row"><input name="text" aria-label="Message" placeholder="Message the room" maxlength="500" required><button>Send</button></form>
       </section>
-      <section class="panel" id="cart-panel"><h2>Item requests</h2><div id="total" class="payment-summary"></div><div id="items" tabindex="0" role="region" aria-label="Cart items"></div>
+      <section class="panel" id="cart-panel"><h2>Item requests</h2><div id="total" class="payment-summary"></div><section id="shopping-summary" class="payment-summary" hidden></section><div id="items" tabindex="0" role="region" aria-label="Cart items"></div>
         <form id="item-form" class="stack" hidden><label>Item name or screenshot note <input name="name" maxlength="80" placeholder="e.g. Bread, or everything in the screenshot"></label><label>Product link <input name="link" type="url" maxlength="1000"></label><label>Screenshot <input name="photo" type="file" accept="image/png,image/jpeg,image/webp"><small>Use a link or upload a screenshot of one or several items. Up to 1 MB.</small></label><label>Quantity for this request <input name="quantity" type="number" min="1" max="20" value="1" required></label><button>Send request</button></form>
       </section>
     </div>
