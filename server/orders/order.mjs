@@ -66,6 +66,7 @@ function readablePayment(payment, buyer) {
 export function orderView(room, member) {
   return {
     stage: room.stage, deadline: room.deadline, proof: room.proof, hostFlag: room.hostFlag,
+    hostRating: room.hostRatings?.[member.id],
     payments: room.payments.filter(payment => isHost(room, member) || payment.buyer === member.id)
       .map(payment => readablePayment(payment, room.stage === 'placed' && payment.buyer === member.id))
   };
@@ -121,14 +122,35 @@ export function orderAction(room, member, data, now = Date.now()) {
       room.stage = 'locked';
       room.deadline = now + 120000;
       break;
-    case 'proof':
+    case 'rate-host': {
+      insist(!host && room.stage === 'expired' && room.payments.some(payment => payment.buyer === member.id),
+        'Only paid buyers can rate a missed confirmation.');
+      insist(Number.isInteger(data.rating) && data.rating >= 1 && data.rating <= 5, 'Choose a rating from 1 to 5.');
+      room.hostRatings ??= {};
+      insist(!room.hostRatings[member.id], 'You already rated this order.');
+      room.hostRatings[member.id] = data.rating;
+      break;
+    }
+    case 'proof': {
       insist(host && room.stage === 'locked' && now < room.deadline, 'The two-minute proof window has ended.');
+      if (room.store === 'Instamart') {
+        let url;
+        try { if (typeof data.shareUrl === 'string' && data.shareUrl.length <= 2048) url = new URL(data.shareUrl); }
+        catch { /* The validation below supplies the error. */ }
+        insist(url?.protocol === 'https:' && !url.username && !url.password && !url.port &&
+          /^(?:[a-z0-9-]+\.)*swiggy\.com$/.test(url.hostname) && (url.pathname !== '/' || url.search),
+        'Paste the HTTPS order link copied from Swiggy Instamart.');
+        room.proof = { shareUrl: url.href, placedAt: now };
+        room.stage = 'placed';
+        break;
+      }
       insist(typeof data.reference === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(data.reference.trim()) && /\d/.test(data.reference),
         'Enter the order ID exactly as shown by the store. Use 3–64 letters, numbers, hyphens or underscores, including at least one number.');
       insist(validProofImage(data.image), 'Attach a valid PNG, JPEG, or WebP screenshot up to 1 MB.');
       room.proof = { reference: data.reference.trim(), image: data.image, placedAt: now };
       room.stage = 'placed';
       break;
+    }
     case 'handoff': {
       insist(host && room.stage === 'placed', 'Only the host can confirm pickup after placement.');
       const payment = participantPayment(room, member, data);

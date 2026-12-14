@@ -35,6 +35,14 @@ function form(label, fields, send) {
 }
 function image(proof) {
   const node = element('div');
+  if (proof.shareUrl) {
+    const link = element('a', 'View shared Instamart order ↗');
+    link.href = proof.shareUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    node.append(link, element('p', 'Everyone in this room sees the same link. Swiggy controls which order details are visible.'));
+    return node;
+  }
   const screenshot = document.createElement('img');
   screenshot.className = 'proof';
   screenshot.alt = 'Merchant confirmation screenshot';
@@ -139,7 +147,7 @@ async function gatewayCheckout(action, amount) {
   if (callback) await action({ action: 'gateway-check', callback });
 }
 export function renderCheckout(room, action) {
-  const signature = JSON.stringify([room.stage, room.payments, room.items, room.proof?.reference, room.gatewayTest, room.checkoutPending]);
+  const signature = JSON.stringify([room.stage, room.payments, room.items, room.proof?.shareUrl || room.proof?.reference, room.hostRating, room.gatewayTest, room.checkoutPending]);
   if (signature === shown) return;
   shown = signature;
   $('order-flow').hidden = false;
@@ -170,11 +178,25 @@ export function renderCheckout(room, action) {
       controls.append(summary);
     }
   } else if (room.stage === 'locked' && room.me.host) {
-    controls.append(form('Post order proof', [
-      element('p', 'Copy the order ID from the store’s Order placed screen. Upload that screen with the ID visible and personal details cropped out.'),
-      input('reference', 'Merchant order ID', { minLength: 3, maxLength: 64, placeholder: 'e.g. DEMO-101', autocomplete: 'off' }),
-      input('image', 'Order placed screenshot · PNG, JPEG or WebP, up to 1 MB', { type: 'file', accept: 'image/png,image/jpeg,image/webp' })],
-    async data => action({ action: 'proof', reference: data.reference, image: await proofData(data.image) })));
+    if (room.store === 'Instamart') {
+      controls.append(form('Post Instamart order link', [
+        element('p', 'In Swiggy Instamart, open the order, tap Share and copy the link. Paste it here so buyers can open the shared order.'),
+        input('shareUrl', 'Shared Instamart order link', { type: 'url', maxLength: 2048, placeholder: 'https://…' })],
+      data => action({ action: 'proof', shareUrl: data.shareUrl })));
+    } else {
+      controls.append(form('Post receipt screenshot', [
+        element('p', 'Copy the order ID from the store’s Order placed screen. Upload that screen with the ID visible and personal details cropped out.'),
+        input('reference', 'Merchant order ID', { minLength: 3, maxLength: 64, placeholder: 'e.g. DEMO-101', autocomplete: 'off' }),
+        input('image', 'Order placed screenshot · PNG, JPEG or WebP, up to 1 MB', { type: 'file', accept: 'image/png,image/jpeg,image/webp' })],
+      async data => action({ action: 'proof', reference: data.reference, image: await proofData(data.image) })));
+    }
+  } else if (room.stage === 'expired') {
+    controls.append(element('p', 'The host missed the two-minute proof deadline. The room closed and held test payments were marked refunded.'));
+    if (!room.me.host && room.payments.length) {
+      controls.append(room.hostRating ? element('p', 'Your host rating · ' + room.hostRating + '/5') :
+        form('Rate host', [input('rating', 'Rating from 1 to 5', { type: 'number', min: '1', max: '5', step: '1' })],
+          data => action({ action: 'rate-host', rating: Number(data.rating) })));
+    }
   }
   if (room.proof) controls.append(image(room.proof));
   for (const payment of room.payments) controls.append(caseCard(room, payment, action));

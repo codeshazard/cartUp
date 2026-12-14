@@ -30,7 +30,11 @@ export async function connectDatabase() {
     },
     removeSession: token => run('DELETE FROM sessions WHERE token=?', token),
     room: id => get('SELECT body FROM rooms WHERE id=?', id),
-    rooms: limit => local.prepare(limit ? 'SELECT body FROM rooms ORDER BY rowid DESC LIMIT 500' : 'SELECT body FROM rooms ORDER BY rowid DESC').all(),
+    rooms: limit => local.prepare(limit ? "SELECT json_remove(body, '$.items', '$.messages', '$.proof', '$.members', '$.payments') AS body FROM rooms ORDER BY rowid DESC LIMIT 500" : 'SELECT body FROM rooms ORDER BY rowid DESC').all(),
+    trustRooms: ids => local.prepare(`SELECT json_remove(body, '$.items', '$.messages', '$.proof') AS body FROM rooms
+      WHERE json_extract(body, '$.deadline') IS NOT NULL AND EXISTS (
+        SELECT 1 FROM json_each(body, '$.members') WHERE json_extract(value, '$.userId') IN (SELECT value FROM json_each(?))
+      )`).all(JSON.stringify(ids)),
     saveRoom(room, previous) {
       const body = JSON.stringify(room);
       if (!previous) run('INSERT INTO rooms(id, body) VALUES (?, ?)', room.id, body);
@@ -81,6 +85,7 @@ async function connectMongo() {
     users.createIndex({ email: 1 }, { unique: true }),
     sessions.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }),
     rooms.createIndex({ 'body.created': -1 }),
+    rooms.createIndex({ 'body.members.userId': 1 }),
     requests.createIndex({ 'body.created': -1 })
   ]);
   async function addUser({ id, ...account }) {
@@ -107,7 +112,13 @@ async function connectMongo() {
     addSession: (token, id, expires) => sessions.insertOne({ _id: token, userId: id, expires: new Date(expires) }),
     removeSession: token => sessions.deleteOne({ _id: token }),
     room: id => rooms.findOne({ _id: id }),
-    rooms: limit => rooms.find().sort({ 'body.created': -1 }).limit(limit || 0).toArray(),
+    rooms: limit => rooms.find({}, limit ? { projection: {
+      'body.items': 0, 'body.messages': 0, 'body.proof': 0, 'body.members': 0, 'body.payments': 0
+    } } : {}).sort({ 'body.created': -1 }).limit(limit || 0).toArray(),
+    trustRooms: ids => rooms.find({ 'body.members.userId': { $in: ids }, 'body.deadline': { $exists: true } }, { projection: {
+      'body.stage': 1, 'body.deadline': 1, 'body.hostId': 1, 'body.members.id': 1, 'body.members.userId': 1,
+      'body.payments.buyer': 1, 'body.payments.handoffAt': 1, 'body.payments.report.status': 1, 'body.hostRatings': 1
+    } }).toArray(),
     async saveRoom(room, previous) {
       const revision = randomUUID();
       if (Buffer.byteLength(JSON.stringify(room)) > 3500000) {

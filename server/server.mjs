@@ -99,6 +99,43 @@ function memberView(room, token) {
     items: room.items.filter(item => host || item.buyer === member.id).map(({ image, ...item }) => ({ ...item, hasImage: Boolean(image) })),
     people: room.members.map(({ id, name }) => ({ id, name })) };
 }
+async function roomTrust(room, viewer) {
+  const visible = room.members.filter(person => person.userId &&
+    (person.id === room.hostId || viewer?.id === room.hostId));
+  if (!visible.length) return [];
+  const scores = new Map(visible.map(person => [person.userId, {
+    name: person.name, host: person.id === room.hostId, attempted: 0, confirmed: 0, successful: 0,
+    paid: 0, clean: 0, ratingTotal: 0, ratings: 0
+  }]));
+  const now = Date.now();
+  const clean = payment => Boolean(payment.handoffAt && !payment.report);
+  for (const row of await db.trustRooms([...scores.keys()])) {
+    const past = decodeRoom(row);
+    const payments = past.payments || [];
+    for (const person of past.members) {
+      const score = scores.get(person.userId);
+      if (!score) continue;
+      if (person.id === past.hostId) {
+        if (past.stage === 'locked' && past.deadline > now) continue;
+        score.attempted++;
+        if (past.stage === 'placed') {
+          score.confirmed++;
+          if (payments.length && payments.every(clean)) score.successful++;
+        }
+        for (const rating of Object.values(past.hostRatings || {})) {
+          score.ratingTotal += rating;
+          score.ratings++;
+        }
+      } else {
+        const payment = payments.find(entry => entry.buyer === person.id);
+        if (!payment) continue;
+        score.paid++;
+        if (clean(payment)) score.clean++;
+      }
+    }
+  }
+  return [...scores.values()];
+}
 async function payload(req) {
   let size = 0;
   const chunks = [];
@@ -261,9 +298,14 @@ async function api(req, url) {
     await save(room);
   }
   const activeMember = accountMember || legacyMember;
-  if (req.method === 'GET') return { room: memberView(room, activeMember?.token) };
+  if (req.method === 'GET') {
+    if (url.searchParams.has('trust')) return { trust: await roomTrust(room, activeMember) };
+    const view = memberView(room, activeMember?.token);
+    const version = digest(JSON.stringify(view));
+    return url.searchParams.get('version') === version ? { version } : { room: view, version };
+  }
   if (!data) fail(405, 'Method not allowed.');
-  if (room.created <= Date.now() - day && room.stage !== 'placed') fail(409, 'This pilot room is closed.');
+  if (room.created <= Date.now() - day && room.stage !== 'placed' && data.action !== 'rate-host' && data.action !== 'item-image') fail(409, 'This pilot room is closed.');
   let member = activeMember;
   if (data.action === 'join') {
     if (!member) {

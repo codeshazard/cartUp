@@ -177,6 +177,7 @@ async function action(data) {
     if (result.room) showRoom(result.room);
     return result;
 }
+const itemPhotos = new Map();
 function showRoom(next) {
   room = next;
   $('room-type').textContent = (room.listed ? 'Nearby order' : 'Invite-only room') + ' · ' + room.area;
@@ -221,13 +222,17 @@ function showRoom(next) {
   }
   $('items').replaceChildren(...room.items.map(item => {
     const card = el('article', '', 'entry');
-    const link = el(item.link ? 'a' : 'strong', item.name);
+    card.append(el('strong', item.name));
+    const link = el('a', 'Open product ↗');
     if (item.link) {
       link.href = item.link;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
+      const product = el('p', '');
+      product.append(link);
+      card.append(product);
     }
-    card.append(link, el('p', item.buyerName + ' · Qty ' + item.quantity + ' · ' + item.status +
+    card.append(el('p', item.buyerName + ' · Qty ' + item.quantity + ' · ' + item.status +
       (item.paise === undefined ? '' : ' · ' + currency.format(item.paise / 100))));
     if (item.hasImage) {
       const details = el('details', '');
@@ -235,12 +240,16 @@ function showRoom(next) {
       photo.alt = item.name + ' screenshot';
       const status = el('p', '');
       details.append(el('summary', 'View screenshot'), status);
+      details.open = room.me.host && !item.link;
       details.addEventListener('toggle', async () => {
         if (!details.open || photo.src || status.textContent === 'Loading screenshot…') return;
         status.textContent = 'Loading screenshot…';
         try {
-          const result = await api(roomPath, { action: 'item-image', item: item.id }, localStorage.getItem(tokenKey(roomId)));
-          photo.src = result.image;
+          if (!itemPhotos.has(item.id)) {
+            itemPhotos.set(item.id, api(roomPath, { action: 'item-image', item: item.id }, localStorage.getItem(tokenKey(roomId)))
+              .then(result => result.image).catch(error => { itemPhotos.delete(item.id); throw error; }));
+          }
+          photo.src = await itemPhotos.get(item.id);
           status.textContent = '';
           details.append(photo);
         } catch (error) { status.textContent = error.message; }
@@ -393,17 +402,41 @@ if (new URLSearchParams(location.search).has('support')) {
   $('discovery').hidden = true;
   $('room').hidden = false;
   let busy = false;
+  let version;
+  async function loadTrust() {
+    if (document.hidden) return;
+    try {
+      const { trust } = await api(roomPath + '?trust=1', undefined, localStorage.getItem(tokenKey(roomId)));
+      const panel = $('room-trust');
+      panel.replaceChildren(...trust.map(score => {
+        const percent = (good, total) => total ? Math.round(100 * good / total) + '%' : 'New';
+        const rating = score.ratings ? ' · Buyer rating ' + (score.ratingTotal / score.ratings).toFixed(1) + '/5 (' + score.ratings + ')' : '';
+        const history = score.host
+          ? 'Host trust ' + percent(score.successful, score.attempted) + ' · ' + score.attempted + ' locked, ' +
+            score.confirmed + ' confirmed, ' + score.successful + ' completed' + rating
+          : 'Buyer trust ' + percent(score.clean, score.paid) + ' · ' + score.paid + ' paid, ' + score.clean + ' collected without a report';
+        return el('p', score.name + ' · ' + history);
+      }));
+    } catch { /* Keep the room usable while history is unavailable. */ }
+  }
   async function refresh() {
     if (busy) return;
     busy = true;
     const revision = roomRevision;
     try {
-      const result = await api(roomPath, undefined, localStorage.getItem(tokenKey(roomId)));
-      if (revision === roomRevision) showRoom(result.room);
+      const result = await api(roomPath + (version ? '?version=' + version : ''), undefined, localStorage.getItem(tokenKey(roomId)));
+      if (revision === roomRevision && result.room) {
+        const changed = !room || room.stage !== result.room.stage;
+        version = result.version;
+        showRoom(result.room);
+        if (changed) loadTrust();
+      }
     } catch (error) { feedback(error.message); }
     finally { busy = false; }
   }
   refresh();
+  setInterval(loadTrust, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   setInterval(() => { if (!document.hidden && room?.me) refresh(); }, 2500);
   setInterval(() => updateClock(room), 1000);
 } else {
