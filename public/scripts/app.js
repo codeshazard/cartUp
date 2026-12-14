@@ -360,6 +360,13 @@ $('support-link').hidden = !account?.isAdmin;
 $('application').hidden = !signedIn;
 if (signedIn) startApplication();
 function startApplication() {
+function checkIn() {
+  api('/api/requests/presence', {}, undefined, AbortSignal.timeout(10000)).catch(() => {});
+}
+checkIn();
+setInterval(checkIn, 60000);
+window.addEventListener('pageshow', event => { if (event.persisted) checkIn(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkIn(); });
 if (new URLSearchParams(location.search).has('support')) {
   $('discovery').hidden = true;
   if (!account.isAdmin) {

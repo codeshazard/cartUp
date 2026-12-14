@@ -39,6 +39,10 @@ export async function connectDatabase() {
     },
     requests: () => local.prepare('SELECT body FROM requests ORDER BY rowid DESC LIMIT 500').all(),
     addRequest: entry => run('INSERT INTO requests VALUES (?, ?)', entry.id, JSON.stringify(entry)),
+    refreshRequests: (owner, now, cutoff) => run(
+      "UPDATE requests SET body=json_set(body, '$.lastSeen', ?) WHERE json_extract(body, '$.owner')=? AND json_extract(body, '$.lastSeen')>? AND json_extract(body, '$.lastSeen')<?",
+      now, owner, cutoff, now
+    ),
     withdrawRequest(id, owner) {
       const row = get('SELECT body FROM requests WHERE id=?', id);
       return row && JSON.parse(row.body).owner === owner && Boolean(run('DELETE FROM requests WHERE id=?', id).changes);
@@ -115,6 +119,9 @@ async function connectMongo() {
     },
     requests: () => requests.find().sort({ 'body.created': -1 }).limit(500).toArray(),
     addRequest: entry => requests.insertOne({ _id: entry.id, body: entry }),
+    refreshRequests: (owner, now, cutoff) => requests.updateMany(
+      { 'body.owner': owner, 'body.lastSeen': { $gt: cutoff } }, { $max: { 'body.lastSeen': now } }
+    ),
     withdrawRequest: async (id, owner) => Boolean((await requests.deleteOne({ _id: id, 'body.owner': owner })).deletedCount)
   };
 }

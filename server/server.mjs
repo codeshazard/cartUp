@@ -18,6 +18,7 @@ const staticFiles = process.env.VERCEL ? new Map() : new Map([
 ].map(([path, [file, type]]) => [path, { type, body: readFileSync(new URL('../public/' + file, import.meta.url)) }]));
 const stores = ['Instamart', 'Blinkit', 'Zepto', 'Other'];
 const day = 86400000;
+const requestPresenceWindow = 5 * 60 * 1000;
 const derive = promisify(scrypt);
 const digest = token => createHash('sha256').update(token).digest('hex');
 const loginAttempts = new Map();
@@ -210,7 +211,7 @@ async function api(req, url) {
     const read = async table => (await (table === 'rooms' ? db.rooms(500) : db.requests()))
       .map(row => decodeRoom(row)).filter(entry => entry.created > Date.now() - day && nearby(entry, area, point));
     return { rooms: (await read('rooms')).filter(room => room.listed && roomAcceptsBuyers(room)).map(publicRoom),
-        requests: (await read('requests')).filter(entry => entry.owner)
+        requests: (await read('requests')).filter(entry => entry.owner && entry.lastSeen > Date.now() - requestPresenceWindow)
           .map(({ owner, ...entry }) => ({ ...entry, mine: owner === user.id })) };
   }
   if (url.pathname === '/api/rooms' && req.method === 'POST') {
@@ -231,9 +232,15 @@ async function api(req, url) {
   }
   if (url.pathname === '/api/requests' && req.method === 'POST') {
     const data = await payload(req);
-    const entry = { id: randomUUID(), ...location(data), store: storeName(data.store), created: Date.now(), owner: user.id };
+    const now = Date.now();
+    const entry = { id: randomUUID(), ...location(data), store: storeName(data.store), created: now, lastSeen: now, owner: user.id };
     await db.addRequest(entry);
     return { id: entry.id };
+  }
+  if (url.pathname === '/api/requests/presence' && req.method === 'POST') {
+    const now = Date.now();
+    await db.refreshRequests(user.id, now, now - requestPresenceWindow);
+    return { ok: true };
   }
   if (url.pathname === '/api/requests/withdraw' && req.method === 'POST') {
     const data = await payload(req);
