@@ -1,13 +1,51 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "outputDirectory": "public",
-  "rewrites": [{ "source": "/", "destination": "/index.html" }],
-  "headers": [{
-    "source": "/(.*)",
-    "headers": [
-      { "key": "X-Content-Type-Options", "value": "nosniff" },
-      { "key": "Referrer-Policy", "value": "no-referrer" },
-      { "key": "Content-Security-Policy", "value": "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" }
-    ]
-  }]
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+        }
+      ]
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/stitch-frontend",
+      "destination": "/",
+      "permanent": false
+    },
+    {
+      "source": "/stitch-frontend/index.html",
+      "destination": "/",
+      "permanent": false
+    },
+    {
+      "source": "/neubrutalism-frontend",
+      "destination": "/",
+      "permanent": false
+    },
+    {
+      "source": "/neubrutalism-frontend/index.html",
+      "destination": "/",
+      "permanent": false
+    }
+  ]
 }

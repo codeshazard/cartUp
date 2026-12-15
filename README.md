@@ -11,10 +11,20 @@ CartUp helps people nearby combine grocery orders. Anyone can host or join. It s
 1. **Find an order.** Create an account or sign in. Enter your area or allow location access to see approximate pins on the map. Open a nearby room or follow an invite link.
 2. **Host or ask for a host.** Start an order with a store, pickup spot, and time. If nobody is ordering, post a request. Requests stop appearing after five minutes without a check-in from the requester’s browser.
 3. **Build the cart.** Buyers submit product links or upload screenshots, including screenshots with multiple items. The host can open product links and see photo-only requests directly in the cart. The host quotes each request, buyers approve their totals, and the room shows the agreed amounts. The host gets a combined shopping list of agreed requests.
-4. **Lock and post proof.** After buyers complete test checkout, the host locks the room and has up to two minutes to post proof. Placement and proof must fit within 30 minutes of the room opening. For Instamart, the host pastes the link copied from the store’s Share action. Room members open the same link, and Swiggy controls which details it displays. Other stores use an order ID and a receipt screenshot.
+4. **Lock and post proof.** After buyers complete test checkout, the host locks the room and has up to two minutes to post proof. Placement and proof must fit within the selected 10, 15, 20 or 30 minute order window. For Instamart, the host pastes the link copied from the store’s Share action. Room members open the same link, and Swiggy controls which details it displays. Other stores use an order ID and a receipt screenshot.
 5. **Pick up or report an issue.** The buyer checks their items at pickup and shares a handoff code with the host. The host checks off each item on that buyer’s list and enters the code to confirm pickup. Issues can be reported from the room. The parties have 12 hours to resolve an open report before it escalates to the admin support desk. Admins can monitor active rooms, carts, and chat.
 
 The room closes when all transactions settle or when the placement or proof deadline expires. Deadline closures mark held test payments as refunded. Paid buyers can rate the host once if proof was missed after locking. Closed rooms keep a read-only chat history and the order’s rating or report controls remain available as applicable. Host trust uses successfully completed orders as a share of locked attempts and shows how many were confirmed. Buyer trust uses pickups completed without a report as a share of paid orders in locked rooms. Buyer ratings appear separately from the host trust percentage.
+
+## Cart and pickup workflow
+
+New rooms use pickup on arrival. After posting proof, hosts can update an optional ETA, mark dispatch and start a 10, 15 or 30 minute pickup window when groceries arrive. Estimates are advisory. Reminders and status updates appear in the open room. Pickup codes appear only after readiness. Existing scheduled rooms keep their previous rules.
+
+Buyers can signal they are on their way or request more time. A host may extend the window even after expiry. Expiration never settles funds. Uncollected purchases can be reported for resolution, and a store cancellation before arrival refunds all held test payments when no dispute is active.
+
+Buyers can edit or remove unpaid requests while the cart is open and checkout is inactive. Editing clears any agreed price. Declining a quote asks the host for a new price. The host can lock once all buyers with items have paid.
+
+On mobile, Chat counts new messages while the cart is open. Cart counts requests needing a host price or quotes needing buyer review. Reloading the room restores the selected panel in the same tab.
 
 ## Run locally
 
@@ -24,6 +34,7 @@ Requires Node.js 24.x and npm. A fresh local setup uses SQLite.
 git clone https://github.com/codeshazard/cartUp.git
 cd cartUp
 npm ci
+npm test
 npm start
 ```
 
@@ -55,3 +66,7 @@ Import the GitHub repository and use the repository root as the project’s Root
 | `server/storage/` | SQLite and MongoDB storage. |
 | `server/payments/` | Optional Razorpay Test Mode integration. |
 | `server.mjs`, `api/gateway.mjs` | Local and Vercel entry points. |
+
+## Frontend
+
+Stitch is served at the root URL. The page lives in `public/index.html`, with scripts, styles and locally hosted fonts in their respective subdirectories. Restart the local server after editing static assets.

@@ -30,7 +30,20 @@ export async function connectDatabase() {
     },
     removeSession: token => run('DELETE FROM sessions WHERE token=?', token),
     room: id => get('SELECT body FROM rooms WHERE id=?', id),
-    rooms: limit => local.prepare(limit ? "SELECT json_remove(body, '$.items', '$.messages', '$.proof', '$.members', '$.payments') AS body FROM rooms ORDER BY rowid DESC LIMIT 500" : 'SELECT body FROM rooms ORDER BY rowid DESC').all(),
+    rooms: () => local.prepare('SELECT body FROM rooms ORDER BY rowid DESC').all(),
+    discover(table, since, matches) {
+      const query = table === 'rooms'
+        ? "SELECT json_remove(body, '$.items', '$.messages', '$.proof', '$.members', '$.payments') AS body FROM rooms"
+        : 'SELECT body FROM requests';
+      const rows = local.prepare(`${query} WHERE json_extract(body, '$.created') > ? ORDER BY rowid DESC`);
+      const results = [];
+      for (const row of rows.iterate(since)) {
+        const entry = JSON.parse(row.body);
+        if (matches(entry)) results.push(entry);
+        if (results.length === 500) break;
+      }
+      return results;
+    },
     trustRooms: ids => local.prepare(`SELECT json_remove(body, '$.items', '$.messages', '$.proof') AS body FROM rooms
       WHERE json_extract(body, '$.deadline') IS NOT NULL AND EXISTS (
         SELECT 1 FROM json_each(body, '$.members') WHERE json_extract(value, '$.userId') IN (SELECT value FROM json_each(?))
@@ -41,7 +54,6 @@ export async function connectDatabase() {
       else if (!run('UPDATE rooms SET body=? WHERE id=? AND body=?', body, room.id, previous).changes) return null;
       return body;
     },
-    requests: () => local.prepare('SELECT body FROM requests ORDER BY rowid DESC LIMIT 500').all(),
     addRequest: entry => run('INSERT INTO requests VALUES (?, ?)', entry.id, JSON.stringify(entry)),
     refreshRequests: (owner, now, cutoff) => run(
       "UPDATE requests SET body=json_set(body, '$.lastSeen', ?) WHERE json_extract(body, '$.owner')=? AND json_extract(body, '$.lastSeen')>? AND json_extract(body, '$.lastSeen')<?",
@@ -112,9 +124,20 @@ async function connectMongo() {
     addSession: (token, id, expires) => sessions.insertOne({ _id: token, userId: id, expires: new Date(expires) }),
     removeSession: token => sessions.deleteOne({ _id: token }),
     room: id => rooms.findOne({ _id: id }),
-    rooms: limit => rooms.find({}, limit ? { projection: {
-      'body.items': 0, 'body.messages': 0, 'body.proof': 0, 'body.members': 0, 'body.payments': 0
-    } } : {}).sort({ 'body.created': -1 }).limit(limit || 0).toArray(),
+    rooms: () => rooms.find().sort({ 'body.created': -1 }).toArray(),
+    async discover(table, since, matches) {
+      const collection = table === 'rooms' ? rooms : requests;
+      const cursor = collection.find({ 'body.created': { $gt: since } }).sort({ 'body.created': -1 });
+      if (table === 'rooms') cursor.project({
+        'body.items': 0, 'body.messages': 0, 'body.proof': 0, 'body.members': 0, 'body.payments': 0
+      });
+      const results = [];
+      for await (const { body } of cursor) {
+        if (matches(body)) results.push(body);
+        if (results.length === 500) break;
+      }
+      return results;
+    },
     trustRooms: ids => rooms.find({ 'body.members.userId': { $in: ids }, 'body.deadline': { $exists: true } }, { projection: {
       'body.stage': 1, 'body.deadline': 1, 'body.hostId': 1, 'body.members.id': 1, 'body.members.userId': 1,
       'body.payments.buyer': 1, 'body.payments.handoffAt': 1, 'body.payments.report.status': 1, 'body.hostRatings': 1
@@ -128,7 +151,6 @@ async function connectMongo() {
       else if (!(await rooms.updateOne({ _id: room.id, revision: previous }, { $set: { body: room, revision } })).matchedCount) return null;
       return revision;
     },
-    requests: () => requests.find().sort({ 'body.created': -1 }).limit(500).toArray(),
     addRequest: entry => requests.insertOne({ _id: entry.id, body: entry }),
     refreshRequests: (owner, now, cutoff) => requests.updateMany(
       { 'body.owner': owner, 'body.lastSeen': { $gt: cutoff } }, { $max: { 'body.lastSeen': now } }

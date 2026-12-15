@@ -1,3 +1,4 @@
+import { groupItems } from '../public/scripts/progress.js';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { randomUUID, randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
@@ -10,12 +11,22 @@ const razorpay = createRazorpayTest(process.env.RAZORPAY_KEY_ID, process.env.RAZ
 const checkoutInFlight = new Set();
 
 const db = await connectDatabase();
-const staticFiles = process.env.VERCEL ? new Map() : new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
-  ['/scripts/app.js', ['scripts/app.js', 'text/javascript; charset=utf-8']],
-  ['/scripts/checkout.js', ['scripts/checkout.js', 'text/javascript; charset=utf-8']],
-  ['/styles/style.css', ['styles/style.css', 'text/css; charset=utf-8']]
-].map(([path, [file, type]]) => [path, { type, body: readFileSync(new URL('../public/' + file, import.meta.url)) }]));
+const staticFiles = new Map();
+if (!process.env.VERCEL) {
+  const types = { html: 'text/html', css: 'text/css', js: 'text/javascript', woff2: 'font/woff2' };
+  for (const file of [
+    'index.html', 'scripts/main.js', 'scripts/app.js', 'scripts/progress.js', 'scripts/checkout.js',
+    'styles/base.css', 'styles/style.css', 'styles/cart.css',
+    'fonts/archivo-black.woff2', 'fonts/ibm-plex-mono.woff2', 'fonts/jakarta.woff2'
+  ]) {
+    const type = types[file.split('.').pop()];
+    staticFiles.set('/' + file, {
+      type: type.startsWith('text/') ? type + '; charset=utf-8' : type,
+      body: readFileSync(new URL('../public/' + file, import.meta.url))
+    });
+  }
+  staticFiles.set('/', staticFiles.get('/index.html'));
+}
 const stores = ['Instamart', 'Blinkit', 'Zepto', 'Other'];
 const day = 86400000;
 const requestPresenceWindow = 5 * 60 * 1000;
@@ -95,7 +106,14 @@ function memberView(room, token) {
   if (!member) return publicRoom(room);
   const host = member.id === room.hostId;
   return { ...publicRoom(room), ...orderView(room, member), gatewayTest: Boolean(razorpay),
-    checkoutPending: Boolean(room.gatewayOrders?.[member.id]), me: { id: member.id, host }, messages: room.messages,
+    groupCart: host ? undefined : {
+      pending: room.items.filter(item => item.status !== 'Agreed').length,
+      lines: [...groupItems(room.items).values()].map(({ item, quantity, paise }) => ({
+        item: { name: item.name }, quantity, paise
+      }))
+    },
+    checkoutPending: room.stage === 'open' && Boolean(room.gatewayOrders?.[member.id]) &&
+      !room.payments.some(payment => payment.buyer === member.id), me: { id: member.id, host }, messages: room.messages,
     items: room.items.filter(item => host || item.buyer === member.id).map(({ image, ...item }) => ({ ...item, hasImage: Boolean(image) })),
     people: room.members.map(({ id, name }) => ({ id, name })) };
 }
@@ -115,7 +133,8 @@ async function roomTrust(room, viewer) {
     for (const person of past.members) {
       const score = scores.get(person.userId);
       if (!score) continue;
-      if (person.id === past.hostId) {
+      if (score.host !== (person.id === past.hostId)) continue;
+      if (score.host) {
         if (past.stage === 'locked' && past.deadline > now) continue;
         score.attempted++;
         if (past.stage === 'placed') {
@@ -156,7 +175,7 @@ function nearby(entry, area, point) {
 }
 function roomAcceptsBuyers(room, now = Date.now()) {
   return room.stage === 'open' && now < placementDeadline(room) &&
-    (room.pickupEnds === undefined ? !room.listed : room.pickupEnds > now);
+    (Boolean(room.delivery) || (room.pickupEnds === undefined ? !room.listed : room.pickupEnds > now));
 }
 function checkCapacity(list, max) {
   if (list.length >= max) fail(409, 'This room has reached its pilot limit.');
@@ -243,10 +262,10 @@ async function api(req, url) {
     const area = required(url.searchParams.get('area'), 60, 'Area');
     const point = url.searchParams.has('lat') && url.searchParams.has('lon')
       ? location({ area, point: { lat: Number(url.searchParams.get('lat')), lon: Number(url.searchParams.get('lon')) } }).point : null;
-    const read = async table => (await (table === 'rooms' ? db.rooms(500) : db.requests()))
-      .map(row => decodeRoom(row)).filter(entry => entry.created > Date.now() - day && nearby(entry, area, point));
-    return { rooms: (await read('rooms')).filter(room => room.listed && roomAcceptsBuyers(room)).map(publicRoom),
-        requests: (await read('requests')).filter(entry => entry.owner && entry.lastSeen > Date.now() - requestPresenceWindow)
+    const now = Date.now();
+    const read = (table, eligible) => db.discover(table, now - day, entry => nearby(entry, area, point) && eligible(entry));
+    return { rooms: (await read('rooms', room => room.listed && roomAcceptsBuyers(room, now))).map(publicRoom),
+        requests: (await read('requests', entry => entry.owner && entry.lastSeen > now - requestPresenceWindow))
           .map(({ owner, ...entry }) => ({ ...entry, mine: owner === user.id })) };
   }
   if (url.pathname === '/api/rooms' && req.method === 'POST') {
@@ -254,13 +273,27 @@ async function api(req, url) {
     const host = user.name;
     const member = { id: randomUUID(), token: randomUUID(), name: host, userId: user.id };
     const room = { id: randomUUID(), ...location(data), store: storeName(data.store), host, hostId: member.id,
-      pickup: required(data.pickup, 90, 'Pickup point'), time: required(data.time, 60, 'Pickup time'),
+      pickup: required(data.pickup, 90, 'Pickup point'),
       listed: data.listed === true, created: Date.now(), members: [member], messages: [], items: [] };
-    if (room.listed || data.pickupEnds !== undefined) {
+    if (data.pickupStarts === undefined && data.pickupEnds === undefined && data.time === undefined) {
+      const minutes = Number(data.orderMinutes ?? 30);
+      if (![10, 15, 20, 30].includes(minutes)) fail(400, 'Choose a valid order deadline.');
+      room.orderMinutes = minutes;
+      room.delivery = {};
+      room.time = 'Pickup confirmed after delivery';
+    } else if (room.listed || data.pickupEnds !== undefined || data.pickupStarts !== undefined) {
       const end = Number(data.pickupEnds);
       if (!Number.isSafeInteger(end) || end <= Date.now() || end > Date.now() + day) fail(400, 'Choose a pickup end time within the next 24 hours.');
       room.pickupEnds = end;
     }
+    if (data.pickupStarts !== undefined) {
+      const start = Number(data.pickupStarts);
+      if (!Number.isSafeInteger(start) || start < room.created - 60000 || start >= room.pickupEnds)
+        fail(400, 'Choose a pickup start from now until before the end of the window.');
+      room.pickupStarts = start;
+      room.time = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })
+        .formatRange(start, room.pickupEnds) + ' IST';
+    } else if (!room.delivery) room.time = required(data.time, 60, 'Pickup time');
     updateOrder(room);
     await save(room);
     return { room: memberView(room, member.token), token: member.token };
@@ -338,7 +371,8 @@ async function api(req, url) {
           orderId = await razorpay.order(amount, member.id);
           const latest = await reload();
           updateOrder(latest);
-          checkoutAmount(latest, member);
+          if (checkoutAmount(latest, member) !== amount || latest.gatewayOrders?.[member.id])
+            fail(409, 'Checkout changed. Review the cart and retry.');
           (latest.gatewayOrders ??= {})[member.id] = orderId;
           await save(latest);
         }
@@ -348,8 +382,10 @@ async function api(req, url) {
       const paymentId = await razorpay.captured(orderId, amount, data.callback);
       if (!paymentId) fail(409, 'No captured test payment yet. Check again shortly.');
       const latest = await reload();
+      if (latest.gatewayOrders?.[member.id] !== orderId) fail(409, 'Checkout changed. Check payment status again.');
       orderAction(latest, member, { action: 'pay', amount });
       latest.payments.at(-1).testPaymentId = paymentId;
+      delete latest.gatewayOrders[member.id];
       await save(latest);
       return { room: memberView(latest, member.token) };
     } finally { checkoutInFlight.delete(operation); }
@@ -359,32 +395,58 @@ async function api(req, url) {
     if (roomClosed(room)) fail(409, 'This room is closed.');
     checkCapacity(room.messages, 300);
     room.messages.push({ id: randomUUID(), name: member.name, text: required(data.text, 500, 'Message') });
-  } else if (data.action === 'item') {
+  } else if (['item', 'edit-item', 'remove-item', 'decline'].includes(data.action)) {
     if (member.id === room.hostId) fail(403, 'The host can confirm buyer requests.');
     if (room.gatewayOrders?.[member.id] || checkoutInFlight.has(room.id + ':' + member.id)) fail(409, 'This cart has an active checkout.');
     mayEditCart(room, member.id);
-    checkCapacity(room.items, 100);
-    const link = data.link ? required(data.link, 1000, 'Product link') : '';
-    if (link) {
-      try { if (!['https:', 'http:'].includes(new URL(link).protocol)) throw new Error(); }
-      catch { fail(400, 'Enter a valid product link beginning with https:// or http://.'); }
+    const index = data.action === 'item' ? -1 : room.items.findIndex(entry => entry.id === data.item);
+    const previous = room.items[index];
+    if (data.action !== 'item' && !previous) fail(404, 'Item not found.');
+    if (previous && previous.buyer !== member.id) fail(403, 'Only the buyer can change this request.');
+    if (data.action === 'remove-item') {
+      room.items.splice(index, 1);
+    } else if (data.action === 'decline') {
+      if (previous.status !== 'Quoted' || previous.quote !== data.quote) fail(409, 'The quote changed. Review the latest amount.');
+      delete previous.quote;
+      delete previous.paise;
+      previous.status = 'Requested';
+    } else {
+      if (!previous) checkCapacity(room.items, 100);
+      // A new ID invalidates any quote being drafted against the earlier request.
+      const request = makeRequest({ ...previous, ...data }, member);
+      if (previous) room.items[index] = request;
+      else room.items.push(request);
     }
-    const image = data.image || '';
-    if (image && !validProofImage(image)) fail(400, 'Upload a valid PNG, JPEG, or WebP image up to 1 MB.');
-    if (!link && !image) fail(400, 'Add a product link or a screenshot.');
-    const quantity = Number(data.quantity);
-    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 20) fail(400, 'Quantity must be between 1 and 20.');
-    room.items.push({ id: randomUUID(), name: required(data.name || (image ? 'Items in screenshot' : ''), 80, 'Item name'), link, image, quantity,
-      buyer: member.id, buyerName: member.name, status: 'Requested' });
-  } else if (data.action === 'quote' || data.action === 'accept') {
+  } else if (['quote', 'accept', 'offer', 'accept-offer', 'reject-offer'].includes(data.action)) {
     const item = room.items.find(entry => entry.id === data.item);
     if (!item) fail(404, 'Item not found.');
     mayEditCart(room, item.buyer);
-    if (data.action === 'quote') {
+    if (data.action === 'offer') {
+      if (member.id !== item.buyer) fail(403, 'Only the buyer can make an offer.');
+      if (item.status !== 'Quoted' || data.quote !== item.quote) fail(409, 'Review the latest quote.');
+      const amount = linePrice(data.amount);
+      if (amount === item.paise) fail(400, 'Use Agree to accept the current price.');
+      if (data.custom !== true && (amount > item.paise || item.paise - amount > 1000))
+        fail(400, 'Choose a discount up to ₹10 or select a custom total discussed in chat.');
+      item.originalPaise = item.paise;
+      item.paise = amount;
+      item.customOffer = data.custom === true;
+      item.quote = randomUUID();
+      item.status = 'Offered';
+    } else if (item.status === 'Offered' || data.action.endsWith('-offer')) {
+      if (member.id !== room.hostId) fail(403, 'Only the host can decide on an offer.');
+      if (item.status !== 'Offered' || data.quote !== item.quote || !['accept-offer', 'reject-offer'].includes(data.action))
+        fail(409, 'Review the latest offer.');
+      const accept = data.action === 'accept-offer';
+      if (!accept) item.paise = item.originalPaise;
+      delete item.originalPaise;
+      delete item.customOffer;
+      item.status = accept ? 'Agreed' : 'Quoted';
+      item.quote = randomUUID();
+    } else if (data.action === 'quote') {
       if (member.id !== room.hostId) fail(403, 'Only the host can quote an amount.');
       if (item.status === 'Agreed') fail(409, 'This item already has an agreed price.');
-      if (!/^\d{1,5}(\.\d{1,2})?$/.test(String(data.amount))) fail(400, 'Enter an amount in rupees with up to two decimal places.');
-      item.paise = Math.round(Number(data.amount) * 100);
+      item.paise = linePrice(data.amount);
       item.quote = randomUUID();
       item.status = 'Quoted';
     } else {
@@ -400,6 +462,29 @@ async function api(req, url) {
   return { room: memberView(room, member.token) };
 }
 
+function linePrice(value) {
+  if (!['string', 'number'].includes(typeof value) || !/^\d{1,5}(\.\d{1,2})?$/.test(String(value)))
+    fail(400, 'Enter a rupee total with up to two decimal places.');
+  const paise = Math.round(Number(value) * 100);
+  if (paise < 1) fail(400, 'Enter a positive item total.');
+  return paise;
+}
+
+function makeRequest(data, member) {
+  const link = data.link ? required(data.link, 1000, 'Product link') : '';
+  if (link) {
+    try { if (!['https:', 'http:'].includes(new URL(link).protocol)) throw new Error(); }
+    catch { fail(400, 'Enter a valid product link beginning with https:// or http://.'); }
+  }
+  const image = data.image || '';
+  if (image && !validProofImage(image)) fail(400, 'Upload a valid PNG, JPEG, or WebP image up to 1 MB.');
+  if (!link && !image) fail(400, 'Add a product link or a screenshot.');
+  const quantity = Number(data.quantity);
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 20) fail(400, 'Quantity must be between 1 and 20.');
+  return { id: randomUUID(), name: required(data.name || (image ? 'Items in screenshot' : ''), 80, 'Item name'), link, image, quantity,
+    buyer: member.id, buyerName: member.name, status: 'Requested' };
+}
+
 function apiUrl(input) {
   const url = new URL(input, 'http://localhost');
   if (url.pathname !== '/api/gateway') return url;
@@ -412,7 +497,9 @@ function apiUrl(input) {
 }
 
 function homeRedirect(url, method) {
-  return (method === 'GET' || method === 'HEAD') && url.pathname === '/' ? '/index.html' + url.search : null;
+  if (method !== 'GET' && method !== 'HEAD') return null;
+  if (/^\/(?:stitch|neubrutalism)-frontend(?:\/(?:index\.html)?)?$/.test(url.pathname)) return '/' + url.search;
+  return url.pathname === '/' ? '/index.html' + url.search : null;
 }
 
 const server = createServer(async (req, res) => {

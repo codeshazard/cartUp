@@ -1,3 +1,4 @@
+import { orderProgress, readiness } from './progress.js';
 const $ = id => document.getElementById(id);
 const money = paise => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(paise / 100);
 function element(tag, text = '') {
@@ -25,6 +26,7 @@ function form(label, fields, send) {
   node.append(...fields, button, message);
   node.addEventListener('submit', async event => {
     event.preventDefault();
+    if (button.disabled) return;
     button.disabled = true;
     message.textContent = '';
     try { await send(Object.fromEntries(new FormData(node))); }
@@ -86,7 +88,26 @@ function caseCard(room, payment, action) {
     card.append(element('p', 'Check your items before sharing your pickup code.'), code);
   }
   if (!report) {
-    if (room.me.host && payment.status === 'Held') {
+    if (payment.status === 'Held' && room.delivery?.readyAt != null) {
+      if (room.me.host) {
+        const missing = form('Report uncollected order', [], () => {
+          if (confirm('Open a report for ' + payment.name + '? Payment will stay held for resolution.'))
+            return send('uncollected');
+        });
+        missing.classList.add('uncollected');
+        missing.hidden = Date.now() < room.delivery.until;
+        card.append(missing);
+      }
+      if (payment.response) card.append(element('strong', payment.response));
+      if (!room.me.host) {
+        for (const response of ['On my way', 'Needs more time']) {
+          if (payment.response === response) continue;
+          card.append(form(response === 'On my way' ? 'I’m on my way' : 'Request more time', [],
+            () => send('pickup-response', { response })));
+        }
+      }
+    }
+    if (room.me.host && payment.status === 'Held' && (!room.delivery || room.delivery.readyAt != null)) {
       const checklist = element('fieldset');
       checklist.className = 'pickup-checklist';
       checklist.append(element('legend', 'Items for ' + payment.name));
@@ -137,11 +158,72 @@ function caseCard(room, payment, action) {
   }
   return card;
 }
+function deliveryPanel(room, action) {
+  const panel = element('section');
+  panel.className = 'payment-summary';
+  const delivery = room.delivery;
+  const ready = delivery.readyAt != null;
+  panel.append(element('h3', ready ? 'Pickup at ' + room.pickup : 'Delivery updates'));
+  if (!ready) {
+    panel.append(element('p', delivery.eta ? 'Estimated arrival · ' + new Date(delivery.eta).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) :
+      'No estimate yet. Pickup starts when the host confirms arrival.'));
+  }
+  if (!room.me.host) return panel;
+  if (!ready) {
+    panel.append(form('Update ETA', [
+      input('minutes', 'Minutes until arrival', { type: 'number', min: '1', max: '1440', step: '1', required: false, placeholder: 'Leave blank if unknown' })
+    ], data => action({ action: 'eta', minutes: Number(data.minutes) })));
+    if (!delivery.dispatchedAt) panel.append(form('Mark out for delivery', [], () => action({ action:'dispatch' })));
+  }
+  const label = element('label', ready ? 'Extend pickup by' : 'Pickup duration after arrival');
+  const select = element('select');
+  select.name = 'minutes';
+  for (const m of [10,15,30]) select.add(new Option(m + ' minutes', String(m), false, m === 15));
+  label.append(select);
+  panel.append(form(ready ? 'Extend pickup' : 'Order received · notify buyers', [label], data =>
+    action({ action: ready ? 'extend' : 'ready', minutes: Number(data.minutes), until: delivery.until })));
+  if (!ready && room.payments.every(p => p.status === 'Held' && !p.report)) {
+    const cancel = element('details');
+    cancel.append(element('summary','Store cancelled the order?'), form('Confirm cancellation and refund', [], () => {
+      if (confirm('Close the room and refund all held test payments?')) return action({action:'store-cancelled'});
+    }));
+    panel.append(cancel);
+  }
+  return panel;
+}
+
+function updateDelivery(room) {
+  const alert = $('delivery-alert');
+  const d = room?.delivery;
+  if (!alert) return;
+  const active = d && !room.closed && room.stage === 'placed' && room.payments.some(p => p.status === 'Held' && !p.report);
+  alert.hidden = !active;
+  if (!active) return;
+  const now = Date.now();
+  const host = room.me.host;
+  let text;
+  if (d.readyAt != null) {
+    if (host) for (const form of document.querySelectorAll('.uncollected')) form.hidden = now < d.until;
+    text = now < d.until ? 'Ready for pickup · ' + room.pickup :
+      host ? 'Pickup window ended. Extend it or report any uncollected items.' : 'Pickup window ended. Request more time in Cart.';
+  } else if (d.eta && now >= d.eta) {
+    text = host ? 'ETA reached. Update the estimate or confirm arrival.' : 'ETA passed · awaiting host update';
+  } else if (host && !d.eta && now - (d.updatedAt || room.proof.placedAt) >= 10 * 60000) {
+    text = 'Reminder · update delivery or confirm arrival in Cart.';
+  } else text = d.dispatchedAt ? 'Out for delivery' : 'Waiting for delivery';
+  if (alert.textContent !== text) alert.textContent = text;
+  const end = d.until || d.eta;
+  const seconds = Math.ceil((end - now) / 1000);
+  $('clock').textContent = seconds > 0 ? (d.readyAt != null ? 'Pickup time left' : 'Estimated arrival in') +
+    ' · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2,'0') : '';
+}
+
 export function updateClock(room) {
   const deadline = room?.stage === 'locked' ? room.deadline : room?.stage === 'open' ? room.placementDeadline : null;
   const seconds = deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : null;
   const label = room?.stage === 'locked' ? 'Time to post proof' : 'Time to place and confirm order';
   $('clock').textContent = seconds === null ? '' : label + ' · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  updateDelivery(room);
 }
 let shown = '';
 let checkoutScript;
@@ -172,19 +254,72 @@ async function gatewayCheckout(action, amount) {
   });
   if (callback) await action({ action: 'gateway-check', callback });
 }
+function paymentControl(room, amount, action) {
+  const pay = () => room.gatewayTest ? gatewayCheckout(action, amount) : action({ action: 'pay', amount });
+  const label = room.gatewayTest ? 'Open Razorpay Test Checkout' : 'Pay ' + money(amount) + ' in test mode';
+  const node = form(label, [], pay);
+
+  const handle = node.querySelector('button');
+  handle.type = 'button';
+  handle.textContent = '»';
+  handle.setAttribute('aria-label', label + ' · confirm without sliding');
+  const track = element('div');
+  track.className = 'pay-track';
+  const caption = element('span', (room.gatewayTest ? 'Slide to checkout' : 'Slide to pay') + ' · ' + money(amount));
+  node.prepend(track);
+  track.append(handle, caption);
+  let drag;
+  function reset() {
+    drag = null;
+    track.classList.remove('dragging');
+    handle.style.removeProperty('transform');
+  }
+  handle.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || drag) return;
+    const distance = track.clientWidth - handle.offsetWidth - 8;
+    if (distance <= 0) return;
+    handle.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, x: event.clientX, distance };
+    track.classList.add('dragging');
+  };
+  handle.onpointermove = event => {
+    if (event.pointerId !== drag?.id) return;
+    const x = Math.min(drag.distance, Math.max(0, event.clientX - drag.x));
+    handle.style.transform = 'translateX(' + x + 'px)';
+  };
+  handle.onpointerup = event => {
+    if (event.pointerId !== drag?.id) return;
+    const complete = event.clientX - drag.x >= drag.distance * .95;
+    reset();
+    if (complete && node.isConnected && !handle.disabled) node.requestSubmit();
+  };
+  handle.onlostpointercapture = handle.onpointercancel = reset;
+  // Keyboard and assistive clicks have no pointer travel. Offer a separate tap action too.
+  function confirmPayment() {
+    if (!handle.disabled && confirm(label + '?')) node.requestSubmit();
+  }
+  handle.onclick = event => { if (event.detail === 0) confirmPayment(); };
+  const alternative = element('button', 'Confirm without sliding');
+  alternative.type = 'button';
+  alternative.className = 'pay-alternative';
+  alternative.onclick = confirmPayment;
+  track.after(alternative);
+  return node;
+}
+
 export function renderCheckout(room, action) {
-  const signature = JSON.stringify([room.stage, room.closed, room.payments, room.items, room.proof?.shareUrl || room.proof?.reference, room.hostRating, room.gatewayTest, room.checkoutPending]);
+  const signature = JSON.stringify([room.stage, room.delivery, room.closed, room.payments, room.items, room.proof?.shareUrl || room.proof?.reference, room.hostRating, room.gatewayTest, room.checkoutPending]);
   if (signature === shown) return;
   shown = signature;
   $('order-flow').hidden = false;
-  const labels = { open: 'Cart open', locked: 'Room locked · waiting for confirmation', placed: 'Store order placed', expired: 'Room closed · refunds simulated' };
-  if (room.stage === 'placed' && room.closed) labels.placed = 'Room closed · all transactions settled';
-  $('order-status').textContent = labels[room.stage] + (room.hostFlag ? ' · ' + room.hostFlag : '');
+  $('order-status').textContent = orderProgress(room) + (room.hostFlag ? ' · ' + room.hostFlag : '');
   updateClock(room);
   const controls = $('order-controls');
   controls.replaceChildren();
   if (room.stage === 'open' && room.me.host) {
-    controls.append(form('Lock and start 2-minute timer', [], () => action({ action: 'lock' })));
+    const lock = form('Lock · up to 2 minutes for proof', [], () => action({ action: 'lock' }));
+    lock.querySelector('button').disabled = !readiness(room).ready;
+    controls.append(lock);
   } else if (room.stage === 'open' && !room.payments.length && room.items.length && room.items.every(item => item.status === 'Agreed')) {
     const amount = room.items.reduce((sum, item) => sum + item.paise, 0);
     if (amount > 0) {
@@ -197,8 +332,7 @@ export function renderCheckout(room, action) {
       summary.append(element('h3', 'Review your payment'), items, element('strong', 'Total · ' + money(amount)),
         element('p', room.gatewayTest ? 'Razorpay Test Mode · Host settlements and refunds are simulated locally.' :
           'Test checkout · The host’s payout is simulated after pickup confirmation.'),
-        room.gatewayTest ? form('Open Razorpay Test Checkout', [], () => gatewayCheckout(action, amount)) :
-          form('Pay ' + money(amount) + ' in test mode', [], () => action({ action: 'pay', amount })));
+        paymentControl(room, amount, action));
       if (room.gatewayTest && room.checkoutPending) {
         summary.append(form('Check Razorpay payment status', [], () => action({ action: 'gateway-check' })));
       }
@@ -218,15 +352,18 @@ export function renderCheckout(room, action) {
       async data => action({ action: 'proof', reference: data.reference, image: await proofData(data.image) })));
     }
   } else if (room.stage === 'expired') {
-    const reason = room.closeReason === 'placement-timeout' ? 'The 30-minute order window ended before proof was posted.' :
+    const reason = room.closeReason === 'store-cancelled' ? 'The store cancelled this order.' : room.closeReason === 'pickup-timeout' ? 'The pickup window ended before proof was posted.' :
+      room.closeReason === 'placement-timeout' ? 'The order window ended before proof was posted.' :
       'The host missed the proof deadline.';
     controls.append(element('p', reason + ' The room closed and any held test payments were marked refunded.'));
-    if (!room.me.host && room.deadline && room.payments.length) {
+    if (!room.me.host && room.closeReason !== 'store-cancelled' && room.deadline && room.payments.length) {
       controls.append(room.hostRating ? element('p', 'Your host rating · ' + room.hostRating + '/5') :
         form('Rate host', [input('rating', 'Rating from 1 to 5', { type: 'number', min: '1', max: '5', step: '1' })],
           data => action({ action: 'rate-host', rating: Number(data.rating) })));
     }
   }
+  if (room.delivery && room.stage === 'placed' && !room.closed && room.payments.some(p => p.status === 'Held' && !p.report))
+    controls.append(deliveryPanel(room, action));
   if (room.proof) controls.append(image(room.proof));
   for (const payment of room.payments) controls.append(caseCard(room, payment, action));
 }

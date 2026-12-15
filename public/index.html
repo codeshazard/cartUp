@@ -4,52 +4,77 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CartUp · Nearby group orders</title>
-<link rel="stylesheet" href="./styles/style.css">
-<script type="module" src="./scripts/app.js"></script>
+<link rel="stylesheet" href="/styles/cart.css">
+<link rel="stylesheet" href="/styles/base.css">
+<link rel="stylesheet" href="/styles/style.css">
+<script type="module" src="/scripts/main.js"></script>
 </head>
 <body>
-<header><a href="/" class="brand"><b aria-hidden="true">C</b>CartUp</a><div class="row" id="account-actions" hidden><a class="navigation-button" id="support-link" href="/?support=1" hidden>Support desk</a><button class="secondary" id="logout">Sign out</button></div></header>
+<header><a id="back" href="./" aria-label="Back to discovery" hidden>←</a><a href="./" class="brand">CartUp<svg width="26" height="22" viewBox="0 0 28 24" fill="none" aria-hidden="true">
+          <path d="M2 3H6L9.5 16H22.5L25.5 7H8" stroke="currentColor" stroke-width="2.5" stroke-linecap="square" stroke-linejoin="miter"></path>
+          <path d="M8.5 7H25.5L22.5 16H9.5L8.5 7Z" fill="#C4FF00" stroke="#242039" stroke-width="2"></path>
+          <circle cx="11" cy="20.5" r="2" fill="currentColor"></circle>
+          <circle cx="21" cy="20.5" r="2" fill="currentColor"></circle>
+        </svg></a>
+<button id="invite-action" hidden aria-label="Share room" title="Share room"><svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="M9 11l6-5M9 13l6 5"/></svg></button><button id="appearance" type="button" aria-label="Switch to light mode">
+  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+    <g class="sun"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></g>
+    <path class="moon" d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/>
+  </svg>
+</button><div class="row" id="account-actions" hidden><a class="navigation-button" id="support-link" href="./?support=1" hidden>Support desk</a><button class="secondary" id="logout">Sign out</button></div></header>
+
 <main id="startup"><section class="hero">
-  <h1>Open CartUp</h1>
-  <p>If you opened this file directly, <a href="http://127.0.0.1:3080/">open the running website</a> to use shared rooms and checkout.</p>
+  <p role="status">Loading CartUp…</p>
 </section></main>
 <main id="authentication" hidden><section class="hero auth-panel">
-  <h1 id="auth-title">Sign in</h1>
-  <p>Sign in to find nearby orders or join an invite.</p>
+  <div class="welcome"><svg aria-hidden="true" viewBox="0 0 240 220">
+<g fill="#fff"><path id="star" d="M24 9Q25 26 41 27Q25 28 24 45Q23 28 7 27Q23 26 24 9"/><use href="#star" x="135" y="-5"/><use href="#star" x="182" y="116"/></g>
+<g transform="rotate(-10 120 110)" fill="var(--lime)">
+<path d="M49 106V54l12-18h35l9 18v52Z"/><path d="M49 54h56M80 106V54l12-18" stroke="var(--blue)" stroke-width="4" fill="none"/>
+<path d="M133 111Q86 96 114 74Q97 32 126 32Q130 7 147 17Q167 23 152 54Q177 41 167 68Z"/>
+<path d="M130 99l11-62m-5 32 16-12m-18 25-13-15" stroke="var(--blue)" stroke-width="4" fill="none"/>
+<g transform="rotate(31 190 74)"><rect x="170" y="22" width="36" height="104" rx="18"/><path d="M168 49l21-11m-21 33 21-11m-21 33 21-11" stroke="var(--blue)" stroke-width="6"/></g>
+<path d="M17 66h21l24 97h127M47 90h166l-23 53H57" stroke="white" stroke-width="8" fill="none"/>
+<path d="M78 90l6 52m26-52 3 52m28-52-4 52m35-52-10 52M54 116h147" stroke="white" stroke-width="5"/>
+<g fill="white"><circle cx="79" cy="185" r="13"/><circle cx="170" cy="185" r="13"/></g></g></svg><div><b>Hostel &amp; flat runs</b><h1>Split carts, skip fees.</h1><p>Join nearby Instamart, Blinkit &amp; Zepto orders in your hostel.</p></div></div>
+<div class="tabs" aria-label="Account" role="group"><button id="signup">Sign up</button><button id="login">Log in</button></div>
   <form id="auth-form" class="stack">
-    <label id="auth-name" hidden>Display name <input name="name" autocomplete="nickname" maxlength="28"></label>
-    <label><span id="auth-identifier">Email or username</span><input name="email" type="text" autocomplete="username" autocapitalize="none" required maxlength="254"></label>
-    <label>Password <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128"></label>
+    <label id="auth-name" hidden>Display name <input name="name" placeholder="Your name" autocomplete="nickname" maxlength="28"></label>
+    <label><span id="auth-identifier">Email or username</span><input name="email" placeholder="you@example.com" type="text" autocomplete="username" autocapitalize="none" required maxlength="254"></label>
+    <label>Password <input name="password" placeholder="8+ characters" type="password" autocomplete="current-password" required minlength="8" maxlength="128"></label><button type="button" id="reveal">Show password</button>
     <button id="auth-submit">Sign in</button>
   </form>
-  <button class="secondary" type="button" id="auth-switch">Create an account</button>
   <p id="auth-error" role="status"></p>
-</section></main>
+</section>
+</main>
 <main id="application" hidden>
   <section id="discovery">
-    <div class="hero"><h1>Who’s ordering nearby?</h1><p>Find a group order in your area, or start one and invite your friends.</p>
+    <div class="hero">
       <form id="area-form"><label for="area">Your area</label><div class="row"><input id="area" name="area" placeholder="e.g. Maple Residency" maxlength="60" required><button>Show nearby</button><button type="button" class="secondary" id="locate">Use my location</button></div></form>
     </div>
     <section id="nearby" hidden>
-      <div class="bar"><div><h2>Nearby in <span id="area-name"></span></h2><p>Listings appear on an approximate map or under the area name.</p></div><div class="row"><button id="start">Start an order</button><button class="red" id="request">Ask for a host</button></div></div>
-      <div class="layout"><section class="panel map-panel"><h3>Nearby map</h3><div id="map" aria-label="Nearby streets and order locations"></div><div class="row" id="map-controls" hidden><button type="button" id="zoom-out" aria-label="Zoom out">−</button><button type="button" id="zoom-in" aria-label="Zoom in">+</button><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></div><p id="map-note"></p></section><section class="panel"><h3>Orders and requests</h3><p id="nearby-live" role="status"></p><div id="list"></div></section></div>
+      <div class="tabs actions"><button id="start">＋ Start an order</button><button id="request">Ask for a host</button></div>
+<div class="bar"><h2>Nearby orders</h2><span id="count"></span></div><span id="area-name" hidden></span>
+<div class="tabs"><button id="show-list" aria-pressed="true">List</button><button id="show-map" aria-pressed="false">Map</button></div>
+      <div class="layout"><section class="panel map-panel" hidden><h3>Nearby map</h3><div id="map" aria-label="Nearby streets and order locations"></div><div class="row" id="map-controls" hidden><button type="button" id="zoom-out" aria-label="Zoom out">−</button><button type="button" id="zoom-in" aria-label="Zoom in">+</button><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></div><p id="map-note"></p></section><section id="list-panel"><p id="nearby-live" role="status"></p><div id="list"></div></section></div>
     </section>
   </section>
   <section id="room" hidden>
-    <div class="hero"><p id="room-type"></p><h1 id="room-title"></h1><p id="room-pickup"></p><div id="room-trust"></div><div id="share" hidden><div class="row"><label for="invite">Invite link</label><input id="invite" readonly><button class="secondary" id="copy">Copy link</button></div><p id="share-note" hidden>For friends on the same Wi-Fi, open the network address printed by the server before copying your invite.</p></div></div>
+    <div class="hero"><div class="bar"><h1 id="room-title"></h1><span id="timer"></span></div><p id="room-pickup"></p><p id="delivery-alert" role="status" hidden></p><details id="room-info"><summary id="host-name">Room details</summary><p id="room-type"></p><div id="room-trust"></div><div id="share" hidden><div class="row"><label for="invite">Invite link</label><input id="invite" readonly><button class="secondary" id="copy">Copy link</button></div><p id="share-note" hidden>For friends on the same Wi-Fi, open the network address printed by the server before copying your invite.</p></div></details></div>
     <form id="join" class="panel" hidden><h2>Join this room</h2><button>Join order</button></form>
     <div class="layout" id="room-body" hidden>
       <div id="room-switch" class="row" role="group" aria-label="Room view"><button type="button" id="chat-switch" aria-pressed="true" aria-controls="chat-panel">Chat</button><button type="button" id="cart-switch" aria-pressed="false" aria-controls="cart-panel">Cart</button></div>
       <section class="panel" id="chat-panel"><h2>Room chat</h2><p id="members"></p><div id="messages" tabindex="0" role="log" aria-label="Room chat"></div>
         <form id="message-form" class="row"><input name="text" aria-label="Message" placeholder="Message the room" maxlength="500" required><button>Send</button></form>
       </section>
-      <section class="panel" id="cart-panel"><h2>Item requests</h2><div id="total" class="payment-summary"></div><section id="shopping-summary" class="payment-summary" hidden></section><div id="items" tabindex="0" role="region" aria-label="Cart items"></div>
-        <form id="item-form" class="stack" hidden><label>Item name or screenshot note <input name="name" maxlength="80" placeholder="e.g. Bread, or everything in the screenshot"></label><label>Product link <input name="link" type="url" maxlength="1000"></label><label>Screenshot <input name="photo" type="file" accept="image/png,image/jpeg,image/webp"><small>Use a link or upload a screenshot of one or several items. Up to 1 MB.</small></label><label>Quantity for this request <input name="quantity" type="number" min="1" max="20" value="1" required></label><button>Send request</button></form>
+      <section class="panel" id="cart-panel"><div class="bar"><h2>My cart</h2><strong id="qty"></strong></div><details id="extra"><summary></summary></details><section id="shopping-summary" class="payment-summary" hidden></section><div id="items" tabindex="0" role="region" aria-label="Cart items"></div><div id="total" class="payment-summary" aria-live="polite"></div>
+        <details id="add-request" open><summary>Add more items</summary>
+        <form id="item-form" class="stack" hidden><label>Item name or screenshot note <input name="name" maxlength="80" placeholder="e.g. Bread, or everything in the screenshot"></label><label>Product link <input name="link" type="url" maxlength="1000"></label><label>Screenshot <input name="photo" type="file" accept="image/png,image/jpeg,image/webp"><small>Use a link or upload a screenshot of one or several items. Up to 1 MB.</small></label><label>Quantity for this request <input name="quantity" type="number" min="1" max="20" value="1" required></label><button>Send request</button></form></details>
       </section>
     </div>
     <section class="panel order-panel" id="order-flow" hidden><h2>Checkout and pickup</h2>
       <p>Test mode. All payments, payouts and refunds are simulated.</p>
-      <p id="order-status"></p><p id="clock"></p><div id="order-controls"></div>
+      <p id="order-status" role="status"></p><p id="clock"></p><ol id="timeline" hidden></ol><div id="order-controls"></div>
     </section>
   </section>
   <section id="support" hidden>
@@ -62,17 +87,30 @@
   </section>
   <p id="notice" role="status"></p>
 </main>
-<dialog id="editor"><form id="listing-form" class="stack">
-  <h2 id="editor-title"></h2>
+<dialog id="editor" aria-labelledby="editor-title"><form id="listing-form" class="stack">
+  <b class="tag">Local orders</b><h2 id="editor-title"></h2>
   <label>Store <select name="store"><option>Instamart</option><option>Blinkit</option><option>Zepto</option><option>Other</option></select></label>
-  <div id="host-fields" class="stack">
+  <div class="stores" aria-label="Store options"></div><div id="host-fields" class="stack">
     <label>Pickup point <input name="pickup" maxlength="90" placeholder="e.g. Main gate"></label>
-    <label>Pickup time <input name="time" maxlength="60" placeholder="e.g. Today, 9:00–9:20 pm"></label>
-    <label>Pickup window ends <input name="pickupEnds" type="datetime-local"><small>Choose the last pickup time within the next 24 hours.</small></label>
-    <label class="check"><input name="listed" type="checkbox"> Show this order in nearby discovery</label>
+    <label>Time to place order<select name="orderMinutes"><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="20">20 minutes</option><option value="30" selected>30 minutes</option></select></label>
+    <small>Includes time to post proof. Start the pickup timer when groceries arrive.</small>
+    <input name="listed" type="checkbox" hidden>
+<fieldset class="visibility"><legend>Room visibility</legend><div class="tabs"><button type="button" id="public-room">Public</button><button type="button" id="private-room">Invite-only</button></div></fieldset>
   </div>
   <p id="editor-notice" role="status"></p>
   <div class="row"><button type="button" class="secondary" id="cancel">Cancel</button><button id="publish">Create room</button></div>
 </form></dialog>
+<template id="cart-thumb">
+  <span class="cart-thumb" aria-hidden="true">
+    <svg viewBox="0 0 56 56" fill="none" stroke="#24123b" stroke-width="2.3" stroke-linejoin="round">
+      <path fill="#d2fb50" d="M17 29Q2 7 18 13Q20 1 26 12L30 29Z"/>
+      <path fill="#ffd457" d="M30 32L37 9Q43 1 47 10L40 34Z"/>
+      <path d="M36 14l5 2m-7 4 5 2M17 16l6 13"/>
+      <circle cx="29" cy="21" r="7" fill="#ff659e"/>
+      <path d="M10 23h36l-4 25H14Z" fill="#fff8ec"/>
+      <path d="M21 29a7 7 0 0 0 14 0" stroke-linecap="round"/>
+    </svg>
+  </span>
+</template>
 </body>
 </html>
