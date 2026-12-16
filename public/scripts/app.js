@@ -647,7 +647,7 @@ $('logout').addEventListener('click', async () => {
   location.reload();
 });
 let account;
-try { account = (await api('/api/session')).user; }
+try { if (localStorage.getItem('commoncart-session')) account = (await api('/api/session')).user; }
 catch (error) { $('auth-error').textContent = error.message; }
 const signedIn = Boolean(account);
 $('authentication').hidden = signedIn;
@@ -700,8 +700,10 @@ if (new URLSearchParams(location.search).has('support')) {
   $('discovery').hidden = true;
   $('room').hidden = false;
   if (sessionStorage.getItem('cartup-panel-' + roomId) === 'cart') $('cart-switch').click();
+  let loadingTrust = false;
   async function loadTrust() {
-    if (document.hidden) return;
+    if (document.hidden || !$('room-info').open || loadingTrust) return;
+    loadingTrust = true;
     try {
       const { trust } = await api(roomPath + '?trust=1', undefined, localStorage.getItem(tokenKey(roomId)));
       const panel = $('room-trust');
@@ -715,6 +717,7 @@ if (new URLSearchParams(location.search).has('support')) {
         return el('p', score.name + ' · ' + history);
       }));
     } catch { /* Keep the room usable while history is unavailable. */ }
+    finally { loadingTrust = false; }
   }
   const interrupted = 'Room updates interrupted. Retrying…';
   poll(async () => {
@@ -728,6 +731,7 @@ if (new URLSearchParams(location.search).has('support')) {
       if (changed) loadTrust();
     }
   }, error => feedback(room ? interrupted : error.message), true);
+  $('room-info').addEventListener('toggle', loadTrust);
   setInterval(loadTrust, 30000);
   setInterval(() => updateClock(room), 1000);
 } else {

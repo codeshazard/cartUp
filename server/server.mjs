@@ -263,10 +263,15 @@ async function api(req, url) {
     const point = url.searchParams.has('lat') && url.searchParams.has('lon')
       ? location({ area, point: { lat: Number(url.searchParams.get('lat')), lon: Number(url.searchParams.get('lon')) } }).point : null;
     const now = Date.now();
-    const read = (table, eligible) => db.discover(table, now - day, entry => nearby(entry, area, point) && eligible(entry));
-    return { rooms: (await read('rooms', room => room.listed && roomAcceptsBuyers(room, now))).map(publicRoom),
-        requests: (await read('requests', entry => entry.owner && entry.lastSeen > now - requestPresenceWindow))
-          .map(({ owner, ...entry }) => ({ ...entry, mine: owner === user.id })) };
+    const read = (table, eligible, filter) =>
+      db.discover(table, now - day, entry => nearby(entry, area, point) && eligible(entry), filter);
+    const activeSince = now - requestPresenceWindow;
+    const [rooms, requests] = await Promise.all([
+      read('rooms', room => room.listed && roomAcceptsBuyers(room, now), { 'body.listed': true }),
+      read('requests', entry => entry.owner && entry.lastSeen > activeSince, { 'body.lastSeen': { $gt: activeSince } })
+    ]);
+    return { rooms: rooms.map(publicRoom),
+      requests: requests.map(({ owner, ...entry }) => ({ ...entry, mine: owner === user.id })) };
   }
   if (url.pathname === '/api/rooms' && req.method === 'POST') {
     const data = await payload(req);
@@ -318,7 +323,9 @@ async function api(req, url) {
   const match = url.pathname.match(/^\/api\/rooms\/([a-f\d-]{36})$/);
   if (!match) fail(404, 'Page not found.');
   const data = req.method === 'POST' ? await payload(req) : null;
-  const row = await db.room(match[1]);
+  const row = req.method === 'GET' && db.roomPreview
+    ? await db.roomPreview(match[1], token)
+    : await db.room(match[1]);
   if (!row) fail(404, 'This room was not found.');
   const room = decodeRoom(row);
   updateOrder(room);

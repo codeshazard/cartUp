@@ -116,18 +116,35 @@ async function connectMongo() {
     admin: () => users.findOne({ _id: 'commoncart-support-admin', isAdmin: true }),
     async provisionAdmin(account) { await addUser({ ...account, id: 'commoncart-support-admin', isAdmin: true }); },
     async session(token, now) {
-      const session = await sessions.findOne({ _id: token, expires: { $gt: new Date(now) } });
-      if (!session) return null;
-      const account = await users.findOne({ _id: session.userId }, { projection: { name: 1, isAdmin: 1 } });
-      return account && { id: account._id, name: account.name, isAdmin: account.isAdmin ? 1 : 0 };
+      return sessions.aggregate([
+        { $match: { _id: token, expires: { $gt: new Date(now) } } },
+        { $lookup: { from: 'users', localField: 'userId', foreignField: '_id', as: 'account' } },
+        { $unwind: '$account' },
+        { $project: { _id: 0, id: '$account._id', name: '$account.name', isAdmin: { $cond: ['$account.isAdmin', 1, 0] } } }
+      ]).next();
     },
     addSession: (token, id, expires) => sessions.insertOne({ _id: token, userId: id, expires: new Date(expires) }),
     removeSession: token => sessions.deleteOne({ _id: token }),
     room: id => rooms.findOne({ _id: id }),
+    async roomPreview(id, token) {
+      // Polls only need screenshot presence. Keep full documents for writes and image downloads.
+      const row = await rooms.aggregate([
+        { $match: { _id: id } },
+        { $set: { 'body.items': { $map: {
+          input: '$body.items', as: 'item',
+          in: { $mergeObjects: ['$$item', { image: { $ne: [{ $ifNull: ['$$item.image', ''] }, ''] } }] }
+        } } } }
+      ]).next();
+      // Legacy membership migration can write during a GET.
+      if (row?.body.members.some(person => !person.userId && person.token === token)) {
+        return rooms.findOne({ _id: id });
+      }
+      return row;
+    },
     rooms: () => rooms.find().sort({ 'body.created': -1 }).toArray(),
-    async discover(table, since, matches) {
+    async discover(table, since, matches, filter) {
       const collection = table === 'rooms' ? rooms : requests;
-      const cursor = collection.find({ 'body.created': { $gt: since } }).sort({ 'body.created': -1 });
+      const cursor = collection.find({ ...filter, 'body.created': { $gt: since } }).sort({ 'body.created': -1 });
       if (table === 'rooms') cursor.project({
         'body.items': 0, 'body.messages': 0, 'body.proof': 0, 'body.members': 0, 'body.payments': 0
       });
