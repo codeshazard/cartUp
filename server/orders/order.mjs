@@ -89,6 +89,7 @@ export function orderView(room, member) {
         view.protectedAmount = protectedBalance(payment);
         if (payment.issues) {
           view.issues = payment.issues.filter(c => own || !c.private);
+          view.supportHold = payment.issues.some(c => c.orderCase && c.amount && c.status !== 'Resolved');
           view.remaining = remaining.map(({id,quantity}) => ({id,quantity}));
           view.disputed = disputed(payment);
         }
@@ -206,7 +207,7 @@ export function orderAction(room, member, data, now = Date.now()) {
       } else {
         insist(delivery.readyAt == null, 'Pickup has already started.');
         if (data.action === 'store-cancelled') {
-          insist(room.payments.every(p => p.status === 'Held' && !p.report && !p.issues?.some(c => c.status !== 'Withdrawn')), 'Resolve existing reports through support first.');
+          insist(room.payments.every(p => p.status === 'Held' && !p.report && !p.issues?.some(c => c.status !== 'Withdrawn' && c.amount)), 'Resolve existing reports through support first.');
           for (const payment of room.payments) settle(payment, 0, now);
           room.stage = 'expired';
           room.closeReason = 'store-cancelled';
@@ -268,7 +269,7 @@ export function orderAction(room, member, data, now = Date.now()) {
     case 'report': {
       insist(room.stage === 'placed', 'Reports are available after the order is placed.');
       const payment = participantPayment(room, member, data);
-      insist(!payment.report && !payment.issues?.some(c => c.status !== 'Withdrawn'), 'This payment already has a report.');
+      insist(!payment.report && !payment.issues?.some(c => c.status !== 'Withdrawn' && c.amount), 'This payment already has a report.');
       const note = outcome(payment, 0, data.note).note;
       const safety = data.safety === true;
       const anchor = payment.handoffAt || room.pickupEnds || room.proof.placedAt + 24 * hour;

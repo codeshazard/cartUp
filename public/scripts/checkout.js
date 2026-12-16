@@ -105,7 +105,7 @@ function issueForm(room,p,send) {
   lines.append(element('legend','Affected quantities'));
   const claimed = new Set((p.issues || []).filter(c=>c.status !== 'Withdrawn').flatMap(c=>c.lines.map(l=>l.id)));
   const options = room.items.filter(i=>i.status === 'Agreed' && i.buyer === p.buyer && !claimed.has(i.id));
-  if (!options.length) return element('span');
+  const privateOnly = ended || !options.length || p.supportHold || p.adminAllocated;
   const total = element('strong');
   const selected = () => options.map((item,index)=>({id:item.id,quantity:Number(lines.querySelectorAll('input')[index].value)})).filter(l=>l.quantity);
   for (const i of options) lines.append(input('qty',i.name+' · '+i.quantity+' ordered',{type:'number',min:0,max:i.quantity,value:0}));
@@ -113,23 +113,30 @@ function issueForm(room,p,send) {
     total.textContent = 'Affected amount · '+money(options.reduce((sum,i,index)=>sum+Math.round(i.paise*Number(lines.querySelectorAll('input')[index].value)/i.quantity),0));
   };
   lines.oninput();
-  const category = choice('category','What went wrong?', ended ? ['Safety','Host conduct','Payment'] : ['Damaged','Spoiled','Wrong item','Missing','Quantity','Quality','Pricing','Other','Safety','Host conduct','Payment']);
+  const category = choice('category','What went wrong?', privateOnly ? ['Safety','Host conduct','Payment'] : ['Damaged','Spoiled','Wrong item','Missing','Quantity','Quality','Pricing','Other','Safety','Host conduct','Payment']);
+  const reason = choice('reason','Host issue',['Behaviour','Host unavailable','Refused handover','Left early','Demanded extra money']);
   const help = element('p');
   const photo = photoField('Evidence · photo or screenshot');
   category.onchange = () => {
     const value = category.querySelector('select').value;
+    const direct = ['Safety','Host conduct','Payment'].includes(value);
+    lines.hidden = lines.disabled = total.hidden = direct;
+    reason.hidden = value !== 'Host conduct';
     const required = ['Damaged','Spoiled','Wrong item','Quality'].includes(value);
     photo.querySelector('input').required = required;
-    help.textContent = ['Safety','Host conduct','Payment'].includes(value) ?
-      'Private to support. Your host cannot see the report or evidence.' :
-      'Shared with the host and support. '+(required?'A photo is required.':'A photo is optional.');
+    const financial = value === 'Payment' || (!reason.hidden && reason.querySelector('select').value !== 'Behaviour');
+    const available = p.amount - (p.payout || 0) - (p.refund || 0) - (p.disputed || 0);
+    help.textContent = direct ? 'Private to support. Evidence is optional. ' +
+      (!financial ? 'No payment will be frozen.' : available > 0 ? money(available)+' will be held for admin review. Pickup confirmation will pause.' : 'No held funds available. Support can still investigate.') :
+      'Enter affected quantities before protection ends. Shared with the host and support. '+(required?'A photo is required.':'A photo is optional.');
   };
+  reason.onchange = category.onchange;
   category.onchange();
-  details.append(element('summary',ended?'Contact support':'Report a problem'),element('p',ended?'Standard protection ended. Private concerns still go to support.':'Enter affected quantities. Leave other items at zero. Report problems before protection ends, up to 30 minutes after pickup.'),
-    form('Submit report',[lines,total,category,help,photo,input('note','What happened?',{maxLength:500})], async data=>{
-      const affected = selected();
-      if (!affected.length) throw Error('Select at least one affected item.');
-      return send('issue-open',{lines:affected,category:data.category,note:data.note,photo:await evidence(data.photo)});
+  details.append(element('summary',privateOnly?'Contact support':'Report a problem'),
+    form('Submit report',[category,reason,help,lines,total,photo,input('note','What happened?',{maxLength:500})], async data=>{
+      const affected = lines.disabled ? [] : selected();
+      if (!lines.disabled && !affected.length) throw Error('Select at least one affected item.');
+      return send('issue-open',{lines:affected,reason:data.reason,category:data.category,note:data.note,photo:await evidence(data.photo)});
     }));
   return details;
 }
@@ -138,6 +145,7 @@ function issuePanel(c,role,send) {
   box.className = 'issue-box';
   const act = (action,extra={}) => send('issue-'+action,{issue:c.id,version:c.history.length,...extra});
   box.append(element('strong',c.category+' · '+money(c.amount)),element('h3',c.status));
+  if (c.orderCase) box.append(element('p',c.reason+' · '+(c.amount ? 'Reserved for this case' : 'No payment action')));
   if (c.private) box.append(element('small','Private · buyer and support only'));
   for (const l of c.lines) box.append(element('p',l.quantity+' × '+l.name+' · '+money(l.amount)));
   const log = element('ol');
@@ -159,7 +167,7 @@ function issuePanel(c,role,send) {
       preview.replaceChildren(photo,link);
     }),preview);
   }
-  if (c.status === 'Resolved') box.append(element('strong','Simulated refund · '+money(c.refund)));
+  if (c.status === 'Resolved' && c.amount) box.append(element('strong','Buyer refund · '+money(c.refund)+(c.orderCase?' · Host payout · '+money(c.hostShare):'')));
   if (['Resolved','Withdrawn'].includes(c.status)) return box;
   const reviewing = c.status === 'Support review';
   const remaining = c.amount - (c.refund || 0);
@@ -167,7 +175,25 @@ function issuePanel(c,role,send) {
   const amount = () => input('refund',c.refund?'Additional refund (₹)':'Buyer refund (₹)',{type:'number',min:0,max:remaining/100,step:'.01'});
   const note = title => input('note',title,{maxLength:500});
   if (role === 'Support' && reviewing) {
-    box.append(form('Record decision',[amount(),note('Reason')],d=>act('decide',{refund:Math.round(Number(d.refund)*100),note:d.note})));
+    const fields = [];
+    if (remaining) {
+      const field = amount();
+      fields.push(field);
+      if (c.orderCase) {
+        const preview = element('strong');
+        const control = field.querySelector('input');
+        control.oninput = () => {
+          preview.textContent = control.validity.valid ? 'Host receives '+money(remaining-Math.round(control.valueAsNumber*100)) : 'Enter a refund from ₹0 to '+money(remaining);
+        };
+        control.oninput();
+        fields.push(preview);
+      }
+    }
+    box.append(form('Record decision',[...fields,note('Reason')],d=>{
+      const refund = remaining ? Math.round(Number(d.refund)*100) : 0;
+      if (c.orderCase && remaining && !confirm('Settle held funds? Buyer '+money(refund)+' · Host '+money(remaining-refund))) return;
+      return act('decide',{refund,note:d.note});
+    }));
   }
   if (role === 'Host' && !reviewing && !c.vendor) {
     if (c.status === 'Awaiting host') box.append(form('Acknowledge',[],()=>act('ack')));
@@ -276,7 +302,8 @@ function caseCard(room, payment, action) {
     if (payment.disputed) card.append(element('strong',money(payment.disputed)+' under review'));
     if (payment.originalSettlement) card.append(element('p','After-pickup refund adjustments · '+money(payment.adjustmentRefund || 0)));
     if (payment.handoffAt && payment.status === 'Held') card.append(element('p','Collected · simulated host payout '+money(payment.payout || 0)));
-    if (!pending && !payment.handoffAt && payment.disputed) card.append(element('p','Pickup paused for disputed items.'));
+    if (payment.supportHold) card.append(element('p','Held for support review.'));
+    else if (!pending && !payment.handoffAt && payment.disputed) card.append(element('p','Pickup paused for disputed items.'));
     if (pending && payment.status === 'Held' && room.delivery?.readyAt != null) {
       if (room.me.host) {
         const missing = form('Report uncollected order', [], () => {
@@ -285,7 +312,7 @@ function caseCard(room, payment, action) {
         });
         missing.classList.add('uncollected');
         missing.hidden = Date.now() < room.delivery.until;
-        if (!payment.issues?.some(c => c.status !== 'Withdrawn')) card.append(missing);
+        if (!payment.issues?.some(c => c.status !== 'Withdrawn' && c.amount)) card.append(missing);
       }
       if (payment.response) card.append(element('strong', payment.response));
       if (!room.me.host) {
@@ -322,7 +349,7 @@ function caseCard(room, payment, action) {
         data => send('handoff', { code: data.code, checkedItems: items.filter(item => pickupChecks.has(item.id)).map(item => item.id) })));
     }
     for (const c of payment.issues || []) card.append(issuePanel(c,room.me.host?'Host':'Buyer',send));
-    if (!room.me.host && (payment.status === 'Held' || payment.handoffAt)) card.append(issueForm(room,payment,send));
+    if (!room.me.host) card.append(issueForm(room,payment,send));
     return card;
   }
   card.append(element('p', 'Report ' + report.status + ' · ' + report.from + ' · ' + report.note));
@@ -394,7 +421,7 @@ function deliveryPanel(room, action) {
     form('Update ETA', [input('minutes', 'Minutes until arrival', {
       type:'number', min:'1', max:'1440', step:'1', required:false, placeholder:'Leave blank if unknown'
     })], data => action({ action:'eta', minutes:Number(data.minutes) })));
-  if (!ready && room.payments.every(p => p.status === 'Held' && !p.report && !p.issues?.some(c => c.status !== 'Withdrawn'))) {
+  if (!ready && room.payments.every(p => p.status === 'Held' && !p.report && !p.issues?.some(c => c.status !== 'Withdrawn' && c.amount))) {
     const cancel = element('details');
     cancel.append(element('summary','Store cancelled the order?'), form('Confirm cancellation and refund', [], () => {
       if (confirm('Close the room and refund all held test payments?')) return action({action:'store-cancelled'});

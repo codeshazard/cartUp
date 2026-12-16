@@ -257,9 +257,10 @@ test('after-pickup private case is hidden from host and paid amount stays on rec
   const c=p.issues[0];
   assert.equal(orderView(room,host).payments[0].issues.length,0);
   assert.throws(()=>orderAction(room,host,{action:'issue-message',buyer:'b',issue:c.id,note:'test'},5*hour));
-  issueAction(room,p,'Support',{action:'issue-decide',issue:c.id,version:1,refund:300,note:'Verified'},5*hour);
+  assert.throws(()=>issueAction(room,p,'Support',{action:'issue-decide',issue:c.id,version:1,refund:300,note:'Verified'},5*hour));
+  issueAction(room,p,'Support',{action:'issue-decide',issue:c.id,version:1,refund:0,note:'Verified'},5*hour);
   assert.equal(p.payout,1500);
-  assert.equal(p.adjustmentRefund,300);
+  assert.equal(p.refund,0);
 });
 test('vendor rejection requires proof and buyer consent, and leaves escalation available',()=>{
   const room = placed(), p = room.payments[0];
@@ -327,4 +328,36 @@ test('full refund closes only affected claim and expiry preserves refunded money
   assert.throws(()=>send('issue-refund',{refund:500}));
   assert.deepEqual([p.payout,p.refund,c.status],[1000,500,'Resolved']);
   assert.throws(()=>orderAction(collectTestOrder(),buyer,claim,hour+30*minute),/window/);
+});
+
+test('host disputes require no items and reserve only funds outside existing claims',()=>{
+  const room=placed(), p=room.payments[0];
+  orderAction(room,buyer,claim,hour);
+  orderAction(room,buyer,{action:'issue-open',category:'Host conduct',reason:'Refused handover',note:'Private'},hour);
+  const c=p.issues[1];
+  assert.equal(c.amount,1000);
+  assert.equal(orderView(room,buyer).payments[0].code,undefined);
+  assert.equal(orderView(room,host).payments[0].issues.length,1);
+  const decision={action:'issue-decide',issue:c.id,version:1,refund:600,note:'Partial handover'};
+  assert.throws(()=>orderAction(room,host,{...decision,buyer:'b'},hour));
+  assert.throws(()=>issueAction(room,p,'Support',{...decision,refund:1001},hour));
+  issueAction(room,p,'Support',decision,hour);
+  assert.deepEqual([p.payout,p.refund,orderView(room,buyer).payments[0].disputed],[400,600,500]);
+  assert.throws(()=>issueAction(room,p,'Support',decision,hour));
+  updateOrder(room,2*hour);
+  const otherCase=p.issues[0];
+  issueAction(room,p,'Support',{...decision,issue:otherCase.id,version:otherCase.history.length,refund:500},2*hour);
+  assert.deepEqual([p.payout,p.refund],[400,1100]);
+});
+test('behaviour reports do not block collection and financial disputes survive expiry',()=>{
+  const room=placed(),p=room.payments[0];
+  orderAction(room,buyer,{action:'issue-open',category:'Host conduct',reason:'Behaviour',note:'Rude'},hour);
+  assert.equal(p.issues[0].amount,0);
+  assert.equal(orderView(room,buyer).payments[0].code,p.code);
+  orderAction(room,host,{action:'handoff',buyer:'b',code:p.code,checkedItems:['milk','tea']},hour);
+  orderAction(room,buyer,{action:'issue-open',category:'Payment',note:'Incorrect charge'},hour+minute);
+  updateOrder(room,2*hour);
+  assert.equal(p.payout,0);
+  issueAction(room,p,'Support',{action:'issue-decide',issue:p.issues[1].id,version:1,refund:1500,note:'Verified'},2*hour);
+  assert.deepEqual([p.payout,p.refund],[0,1500]);
 });

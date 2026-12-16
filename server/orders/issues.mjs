@@ -15,6 +15,7 @@ export function disputed(p) {
   return open(p).reduce((sum, i) => sum + (i.adjustment ? 0 : i.amount - (i.refund || 0)), 0);
 }
 export function pickupItems(room, p) {
+  if (p.issues?.some(c => c.orderCase && c.amount)) return [];
   return room.items.filter(i => i.buyer === p.buyer && i.status === 'Agreed').map(i => {
     const excluded = (p.issues || []).filter(c => c.status !== 'Withdrawn' && (active(c) || c.refund === c.amount))
       .flatMap(c => c.lines).find(l => l.id === i.id);
@@ -43,7 +44,7 @@ function record(p, at, label, amount) {
 function reconcile(p, now) {
   const reserved = disputed(p);
   const refund = (p.issues || []).reduce((s,c) => s + (!c.adjustment && c.refund || 0), 0);
-  const payout = p.handoffAt && (!p.protectUntil || p.releasedAt) ? p.amount - reserved - refund : 0;
+  const payout = p.adminAllocated || (p.handoffAt && (!p.protectUntil || p.releasedAt)) ? p.amount - reserved - refund : 0;
   requireCase(payout >= (p.payout || 0) && refund >= (p.refund || 0), 'Payment balance changed. Refresh the order.');
   record(p,now,'Released to host',payout - (p.payout || 0));
   p.refund = refund;
@@ -71,9 +72,20 @@ function transfer(p,c,amount,actor,now) {
   record(p,now,actor + (c.adjustment ? ' · support adjustment' : ' · buyer refund'),amount);
 }
 function settleIssue(room, p, c, amount, text, actor, now) {
+  if (c.orderCase && c.amount) {
+    requireCase(actor === 'Support' && c.amount <= p.amount - (p.payout || 0) - (p.refund || 0) - (disputed(p) - c.amount),
+      'Review the remaining held balance.');
+    requireCase(Number.isSafeInteger(amount) && amount >= 0 && amount <= c.amount, 'Refund exceeds the affected amount.');
+    p.adminAllocated = true;
+    if (p.protectUntil && !p.releasedAt) {
+      p.releasedAt = now;
+      p.releaseReason = 'Support settlement';
+    }
+    c.hostShare = c.amount - amount;
+  }
   transfer(p,c,amount,actor,now);
   event(c, actor, text, now, 'Resolved');
-  if (!c.adjustment) reconcile(p,now);
+  if (!c.adjustment && (!c.orderCase || c.amount)) reconcile(p,now);
 }
 export function issueAction(room, p, role, data, now, validImage) {
   const host = role === 'Host', buyer = role === 'Buyer';
@@ -87,10 +99,24 @@ export function issueAction(room, p, role, data, now, validImage) {
   };
   if (data.action === 'issue-open') {
     requireCase(buyer && issues.length < 30, 'Only a buyer can open a case. Limit 30 per order.');
-    const privateCase = ['Safety', 'Host conduct', 'Payment'].includes(data.category);
-    requireCase(privateCase || ['Damaged','Spoiled','Wrong item','Missing','Quantity','Quality','Pricing','Other'].includes(data.category), 'Choose an issue type.');
+    const privateCase = ['Safety','Host conduct','Payment'].includes(data.category);
+    if (privateCase) {
+      const reason = data.category === 'Host conduct' ? data.reason || 'Behaviour' : data.category;
+      if (data.category === 'Host conduct')
+        requireCase(['Behaviour','Host unavailable','Refused handover','Left early','Demanded extra money'].includes(reason),'Choose a host issue.');
+      const financial = ['Host unavailable','Refused handover','Left early','Demanded extra money','Payment'].includes(reason);
+      const available = p.amount - (p.payout || 0) - (p.refund || 0) - disputed(p);
+      const amount = financial ? Math.max(0,available) : 0;
+      const c = { id:randomUUID(), category:data.category, reason, private:true, orderCase:true, financial, amount, lines:[], history:[] };
+      if (data.photo) c.photo = attach();
+      event(c,role,noteOf(data),now,'Support review');
+      issues.push(c);
+      return;
+    }
+    requireCase(!issues.some(c=>c.orderCase && c.amount),'The held balance is already covered by a support case.');
+    requireCase(['Damaged','Spoiled','Wrong item','Missing','Quantity','Quality','Pricing','Other'].includes(data.category), 'Choose an issue type.');
     const adjustment = Boolean(p.handoffAt && (!p.protectUntil || p.releasedAt || now >= p.protectUntil));
-    requireCase(privateCase || (!adjustment && p.status === 'Held'), 'The 30-minute reporting window has ended.');
+    requireCase(!adjustment && p.status === 'Held', 'The 30-minute reporting window has ended.');
     requireCase(Array.isArray(data.lines) && data.lines.length && data.lines.length <= room.items.length, 'Select affected items.');
     const used = new Set(issues.filter(c => c.status !== 'Withdrawn').flatMap(c => c.lines.map(l => l.id)));
     const lines = data.lines.map(line => {
@@ -104,7 +130,7 @@ export function issueAction(room, p, role, data, now, validImage) {
     requireCase(amount > 0 && amount + disputed(p) + (p.refund || 0) + (p.adjustmentRefund || 0) <= p.amount, 'Invalid claim amount.');
     const c = { adjustment, afterPickup:Boolean(p.handoffAt), id:randomUUID(), category:data.category, private:privateCase, lines, amount, history:[] };
     if (data.photo || ['Damaged','Spoiled','Wrong item','Quality'].includes(data.category)) c.photo = attach();
-    event(c, role, noteOf(data), now, privateCase ? 'Support review' : 'Awaiting host', privateCase ? 0 : hour/2);
+    event(c, role, noteOf(data), now, 'Awaiting host', hour/2);
     if (p.handoffAt && !p.originalSettlement && p.status !== 'Held')
       p.originalSettlement = { payout:p.payout, refund:p.refund };
     issues.push(c);
