@@ -30,6 +30,12 @@ export async function connectDatabase() {
     },
     removeSession: token => run('DELETE FROM sessions WHERE token=?', token),
     room: id => get('SELECT body FROM rooms WHERE id=?', id),
+    memberRooms: userId => local.prepare(`
+      SELECT json_remove(body, '$.items', '$.proof', '$.messages', '$.gatewayOrders') AS body
+      FROM rooms WHERE EXISTS (
+        SELECT 1 FROM json_each(rooms.body, '$.members') AS member
+        WHERE json_extract(member.value, '$.userId') = ?
+      ) ORDER BY rowid DESC`).all(userId),
     rooms: () => local.prepare('SELECT body FROM rooms ORDER BY rowid DESC').all(),
     discover(table, since, matches) {
       const query = table === 'rooms'
@@ -141,6 +147,12 @@ async function connectMongo() {
       }
       return row;
     },
+    memberRooms: userId => rooms.find({ 'body.members.userId': userId }, { projection: {
+      'body.id': 1, 'body.store': 1, 'body.pickup': 1, 'body.created': 1, 'body.stage': 1,
+      'body.hostId': 1, 'body.members.id': 1, 'body.members.userId': 1, 'body.payments.status': 1,
+      'body.payments.buyer': 1, 'body.payments.report.status': 1, 'body.deadline': 1,
+      'body.delivery': 1, 'body.orderMinutes': 1, 'body.pickupEnds': 1
+    } }).sort({ 'body.created': -1 }).toArray(),
     rooms: () => rooms.find().sort({ 'body.created': -1 }).toArray(),
     async discover(table, since, matches, filter) {
       const collection = table === 'rooms' ? rooms : requests;

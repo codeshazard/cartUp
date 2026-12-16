@@ -56,6 +56,12 @@
     <div class="hero">
       <form id="area-form"><label for="area">Your area</label><div class="row"><input id="area" name="area" placeholder="e.g. Maple Residency" maxlength="60" required><button>Show nearby</button><button type="button" class="secondary" id="locate">Use my location</button></div></form>
     </div>
+    <section id="my-orders" hidden>
+      <h2>My orders</h2>
+      <div id="active-orders"></div>
+      <details id="past-orders"><summary>Order history</summary><div id="history-list"></div></details>
+      <p id="orders-error" role="status"></p>
+    </section>
     <section id="nearby" hidden>
       <div class="tabs actions"><button id="start">＋ Start an order</button><button id="request">Ask for a host</button></div>
 <div class="bar"><h2>Nearby orders</h2><span id="count"></span></div><span id="area-name" hidden></span>

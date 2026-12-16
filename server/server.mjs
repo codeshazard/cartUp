@@ -258,6 +258,19 @@ async function api(req, url) {
     await save(room);
     return { ok: true };
   }
+  if (url.pathname === '/api/my-orders' && req.method === 'GET') {
+    const orders = (await db.memberRooms(user.id)).map(row => {
+      const room = decodeRoom(row);
+      updateOrder(room);
+      const member = room.members.find(person => person.userId === user.id);
+      const hosting = member.id === room.hostId;
+      const reported = room.payments.some(p => (hosting || p.buyer === member.id) &&
+        p.report && p.report.status !== 'resolved');
+      const { id, store, pickup, created, stage } = room;
+      return { id, store, pickup, created, stage, hosting, reported, closed: roomClosed(room) };
+    });
+    return { orders };
+  }
   if (url.pathname === '/api/nearby' && req.method === 'GET') {
     const area = required(url.searchParams.get('area'), 60, 'Area');
     const point = url.searchParams.has('lat') && url.searchParams.has('lon')

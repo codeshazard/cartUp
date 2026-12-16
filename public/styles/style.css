@@ -180,3 +180,8 @@ input::placeholder,#auth-form input::placeholder{font-weight:500;color:var(--mut
 
 #order-flow #clock{color:#21152f;background:var(--yellow)}
 #order-flow #clock:empty{display:none}
+
+#my-orders { margin-block: 1rem; }
+#my-orders .order-link { display:grid; gap:5px; padding:14px; margin:12px 4px 14px 0; color:inherit; text-decoration:none; border:2px solid currentColor; box-shadow:4px 4px currentColor; overflow-wrap:anywhere; }
+#my-orders .order-link:hover strong { text-decoration:underline; }
+#past-orders summary { cursor:pointer; padding-block:12px; }

@@ -116,6 +116,29 @@ function onSubmit(form, handler, notice = $('notice')) {
     finally { pending = false; if (button) button.disabled = false; }
   });
 }
+let ordersSnapshot;
+async function loadOrders() {
+  const { orders } = await api('/api/my-orders');
+  $('orders-error').textContent = '';
+  $('my-orders').hidden = !orders.length;
+  const snapshot = JSON.stringify(orders);
+  if (ordersSnapshot === snapshot) return;
+  ordersSnapshot = snapshot;
+  const active = $('active-orders'), history = $('history-list');
+  active.replaceChildren();
+  history.replaceChildren();
+  for (const order of orders) {
+    const card = el('a', '', 'order-link');
+    card.href = location.pathname + '?room=' + encodeURIComponent(order.id);
+    const status = order.reported ? 'Report in progress' : order.stage === 'expired' ? 'Closed' :
+      order.closed ? 'Completed' : order.stage === 'locked' ? 'Locked' : order.stage === 'placed' ? 'Placed' : 'Open';
+    card.append(el('strong', order.store + ' · ' + status + ' →'),
+      el('small', (order.hosting ? 'Hosting' : 'Joined') + ' · ' + order.pickup + ' · ' +
+        new Date(order.created).toLocaleString('en-IN', { day:'numeric', month:'short', hour:'numeric', minute:'2-digit' })));
+    (order.closed && !order.reported ? history : active).append(card);
+  }
+  $('past-orders').hidden = !history.childElementCount;
+}
 async function nearby() {
   const revision = ++nearbyRevision;
   const params = new URLSearchParams({ area });
@@ -655,12 +678,12 @@ $('account-actions').hidden = !signedIn;
 $('support-link').hidden = !account?.isAdmin;
 $('application').hidden = !signedIn;
 // Schedule after completion to avoid overlapping requests on slow connections.
-function poll(task, failed, immediate = false) {
-  let timer, running = false, delay = 2500;
+function poll(task, failed, immediate = false, interval = 2500) {
+  let timer, running = false, delay = interval;
   async function tick() {
     if (running || document.hidden) return;
     running = true;
-    try { await task(); delay = 2500; }
+    try { await task(); delay = interval; }
     catch (error) { delay = Math.min(delay * 2, 30000); failed(error); }
     finally {
       running = false;
@@ -735,6 +758,10 @@ if (new URLSearchParams(location.search).has('support')) {
   setInterval(loadTrust, 30000);
   setInterval(() => updateClock(room), 1000);
 } else {
+  poll(loadOrders, () => {
+    $('my-orders').hidden = false;
+    $('orders-error').textContent = 'Could not refresh orders. Retrying…';
+  }, true, 30000);
   poll(async () => {
     if (area && !$('nearby').hidden) await nearby();
   }, () => updateNearbyStatus('Connection interrupted. Retrying…'));

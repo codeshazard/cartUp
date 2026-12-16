@@ -168,6 +168,8 @@ function deliveryPanel(room, action) {
     panel.append(element('p', delivery.eta ? 'Estimated arrival · ' + new Date(delivery.eta).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) :
       'No estimate yet. Pickup starts when the host confirms arrival.'));
   }
+  if (room.payments.some(p => p.status === 'Held' && p.report))
+    panel.append(element('p', 'Delivery updates continue. Pickup and payment release are paused for reported orders.'));
   if (!room.me.host) return panel;
   if (!ready) {
     panel.append(form('Update ETA', [
@@ -196,7 +198,7 @@ function updateDelivery(room) {
   const alert = $('delivery-alert');
   const d = room?.delivery;
   if (!alert) return;
-  const active = d && !room.closed && room.stage === 'placed' && room.payments.some(p => p.status === 'Held' && !p.report);
+  const active = d && !room.closed && room.stage === 'placed' && room.payments.some(p => p.status === 'Held');
   alert.hidden = !active;
   if (!active) return;
   const now = Date.now();
@@ -204,7 +206,9 @@ function updateDelivery(room) {
   let text;
   if (d.readyAt != null) {
     if (host) for (const form of document.querySelectorAll('.uncollected')) form.hidden = now < d.until;
-    text = now < d.until ? 'Ready for pickup · ' + room.pickup :
+    if (!room.payments.some(p => p.status === 'Held' && !p.report)) {
+      text = 'Order received · pickup paused during review';
+    } else text = now < d.until ? 'Ready for pickup · ' + room.pickup :
       host ? 'Pickup window ended. Extend it or report any uncollected items.' : 'Pickup window ended. Request more time in Cart.';
   } else if (d.eta && now >= d.eta) {
     text = host ? 'ETA reached. Update the estimate or confirm arrival.' : 'ETA passed · awaiting host update';
@@ -362,7 +366,7 @@ export function renderCheckout(room, action) {
           data => action({ action: 'rate-host', rating: Number(data.rating) })));
     }
   }
-  if (room.delivery && room.stage === 'placed' && !room.closed && room.payments.some(p => p.status === 'Held' && !p.report))
+  if (room.delivery && room.stage === 'placed' && !room.closed && room.payments.some(p => p.status === 'Held'))
     controls.append(deliveryPanel(room, action));
   if (room.proof) controls.append(image(room.proof));
   for (const payment of room.payments) controls.append(caseCard(room, payment, action));
