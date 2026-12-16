@@ -98,6 +98,8 @@ async function api(path, data, token, signal) {
   const response = await fetch(target, { method: data ? 'POST' : 'GET', headers, body: data ? JSON.stringify(data) : undefined,
     signal: signal ?? (data ? undefined : AbortSignal.timeout(15000)) });
   const result = await response.json();
+  const serverTime = Number(response.headers.get('X-Server-Time')) || Date.parse(response.headers.get('date'));
+  if (result.room && Number.isFinite(serverTime)) result.room.clockOffset = serverTime - Date.now();
   if (!response.ok) throw new Error(result.error || 'The request failed.');
   return result;
 }
@@ -618,12 +620,13 @@ onSubmit($('listing-form'), async data => {
 }, $('editor-notice'));
 onSubmit($('join'), data => action({ ...data, action: 'join' }));
 $('room-switch').setAttribute('aria-live', 'polite');
-for (const [id, cart] of [['chat-switch', false], ['cart-switch', true]]) {
-  $(id).addEventListener('click', () => {
-    $('room-body').classList.toggle('show-cart', cart);
-    $('chat-switch').setAttribute('aria-pressed', String(!cart));
-    $('cart-switch').setAttribute('aria-pressed', String(cart));
-    sessionStorage.setItem('cartup-panel-' + roomId, cart ? 'cart' : 'chat');
+for (const view of ['chat', 'cart', 'track']) {
+  $(view + '-switch').addEventListener('click', () => {
+    $('room-body').classList.toggle('show-cart', view !== 'chat');
+    $('room-body').classList.toggle('tracking', view === 'track');
+    for (const button of $('room-switch').querySelectorAll('button'))
+      button.setAttribute('aria-pressed', String(button.id === view + '-switch'));
+    sessionStorage.setItem('cartup-panel-' + roomId, view);
     updateActivity();
   });
 }

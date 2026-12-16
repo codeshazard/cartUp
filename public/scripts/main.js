@@ -84,7 +84,12 @@ if (params.has('room')) setInterval(timer,1000);
 document.addEventListener('roomview', ({detail:r}) => {
   const host = r.me.host;
   $('room-title').textContent = r.store;
-  if (!sessionStorage.getItem('cartup-panel-' + r.id)) $('cart-switch').click();
+  const track = !host && ['locked','placed'].includes(r.stage);
+  const previous = sessionStorage.getItem('cartup-panel-' + r.id);
+  if (track && $('track-switch').hidden && previous !== 'chat') $('track-switch').click();
+  if (!track && (!previous || previous === 'track')) $('cart-switch').click();
+  $('track-switch').hidden = !track;
+  $('room-body').classList.toggle('has-tracking', track);
   $('host-name').textContent = (host ? 'Host view' : 'Host: ' + r.host) + ' · Room details';
   $('invite-action').hidden = !r.canJoin;
   deadline = r.stage === 'locked' ? r.deadline : r.stage === 'open' ? r.placementDeadline : null;
@@ -96,7 +101,7 @@ document.addEventListener('roomview', ({detail:r}) => {
     cart.before($('order-flow'));
   }
   $('room').classList.toggle('reporting', r.payments.some(p => p.report && p.report.status !== 'resolved'));
-  $('order-flow').querySelector('h2').textContent = $('room').classList.contains('reporting') ? 'Report & support' : r.stage === 'placed' && (!r.delivery || r.delivery.readyAt != null) ? 'Pickup & handoff' : 'Order tracking';
+  $('order-flow').querySelector('h2').textContent = r.stage === 'placed' && r.payments.length && r.payments.every(p=>p.handoffAt || p.status !== 'Held') ? 'Payments & support' : host && r.stage === 'placed' && !r.closed && r.delivery ? (r.delivery.readyAt ? 'Manage pickup' : 'Manage delivery') : $('room').classList.contains('reporting') ? 'Report & support' : r.stage === 'placed' && (!r.delivery || r.delivery.readyAt != null) ? 'Pickup & handoff' : 'Order tracking';
   queueMicrotask(() => {
     cart.querySelector('h2').textContent = host ? 'Group cart' : 'My cart';
     const count = r.items.reduce((sum,i) => sum + i.quantity,0);

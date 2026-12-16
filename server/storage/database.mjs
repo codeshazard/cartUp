@@ -23,6 +23,21 @@ export async function connectDatabase() {
     user: email => get('SELECT * FROM users WHERE email=?', email),
     addUser: ({ id, email, name, salt, hash }) =>
       Boolean(run('INSERT OR IGNORE INTO users VALUES (?, ?, ?, ?, ?)', id, email, name, salt, hash).changes),
+    admin: () => get("SELECT users.hash = '' AS pending FROM users JOIN support_admin ON users.id = support_admin.user_id WHERE slot=1"),
+    provisionAdmin({ email, name, salt, hash }) {
+      local.exec('BEGIN IMMEDIATE');
+      try {
+        const assigned = get('SELECT user_id FROM support_admin WHERE slot=1');
+        if (!assigned) {
+          const id = randomUUID();
+          run('INSERT INTO users VALUES (?, ?, ?, ?, ?)', id, email, name, salt, hash);
+          run('INSERT INTO support_admin VALUES (1, ?)', id);
+        } else if (hash) {
+          run("UPDATE users SET salt=?, hash=? WHERE id=? AND email=? AND hash=''", salt, hash, assigned.user_id, email);
+        }
+        local.exec('COMMIT');
+      } catch (error) { local.exec('ROLLBACK'); throw error; }
+    },
     session: (token, now) => get('SELECT users.id, users.name, EXISTS (SELECT 1 FROM support_admin WHERE user_id=users.id) AS isAdmin FROM sessions JOIN users ON users.id=sessions.user_id WHERE token=? AND expires>?', token, now),
     addSession(token, id, expires, now) {
       run('DELETE FROM sessions WHERE expires<=?', now);
@@ -54,6 +69,9 @@ export async function connectDatabase() {
       WHERE json_extract(body, '$.deadline') IS NOT NULL AND EXISTS (
         SELECT 1 FROM json_each(body, '$.members') WHERE json_extract(value, '$.userId') IN (SELECT value FROM json_each(?))
       )`).all(JSON.stringify(ids)),
+    dueRooms: now => local.prepare(`SELECT body FROM rooms WHERE EXISTS (
+      SELECT 1 FROM json_each(body, '$.payments') WHERE json_extract(value, '$.protectUntil') <= ?
+      AND json_extract(value, '$.releasedAt') IS NULL)`).all(now),
     saveRoom(room, previous) {
       const body = JSON.stringify(room);
       if (!previous) run('INSERT INTO rooms(id, body) VALUES (?, ?)', room.id, body);
@@ -119,8 +137,18 @@ async function connectMongo() {
       return account && { ...account, id: account._id };
     },
     addUser,
-    admin: () => users.findOne({ _id: 'commoncart-support-admin', isAdmin: true }),
-    async provisionAdmin(account) { await addUser({ ...account, id: 'commoncart-support-admin', isAdmin: true }); },
+    admin: () => users.findOne({ _id: 'commoncart-support-admin', isAdmin: true }, { projection: { pending: 1 } }),
+    async provisionAdmin(account) {
+      const id = 'commoncart-support-admin';
+      const inserted = await addUser({ ...account, id, isAdmin: true, pending: !account.hash });
+      if (inserted) return;
+      // A concurrent cold start may have created the account first.
+      const filter = { _id: id, email: account.email, isAdmin: true };
+      if (account.hash) await users.updateOne({ ...filter, pending: true, hash: '' },
+        { $set: { salt: account.salt, hash: account.hash, pending: false } });
+      if (!await users.findOne(filter, { projection: { _id: 1 } }))
+        throw new Error('The reserved admin account conflicts with an existing user.');
+    },
     async session(token, now) {
       return sessions.aggregate([
         { $match: { _id: token, expires: { $gt: new Date(now) } } },
@@ -136,6 +164,7 @@ async function connectMongo() {
       // Polls only need screenshot presence. Keep full documents for writes and image downloads.
       const row = await rooms.aggregate([
         { $match: { _id: id } },
+        { $unset: 'body.evidence' },
         { $set: { 'body.items': { $map: {
           input: '$body.items', as: 'item',
           in: { $mergeObjects: ['$$item', { image: { $ne: [{ $ifNull: ['$$item.image', ''] }, ''] } }] }
@@ -149,16 +178,15 @@ async function connectMongo() {
     },
     memberRooms: userId => rooms.find({ 'body.members.userId': userId }, { projection: {
       'body.id': 1, 'body.store': 1, 'body.pickup': 1, 'body.created': 1, 'body.stage': 1,
-      'body.hostId': 1, 'body.members.id': 1, 'body.members.userId': 1, 'body.payments.status': 1,
-      'body.payments.buyer': 1, 'body.payments.report.status': 1, 'body.deadline': 1,
+      'body.hostId': 1, 'body.members.id': 1, 'body.members.userId': 1, 'body.payments': 1, 'body.deadline': 1,
       'body.delivery': 1, 'body.orderMinutes': 1, 'body.pickupEnds': 1
     } }).sort({ 'body.created': -1 }).toArray(),
-    rooms: () => rooms.find().sort({ 'body.created': -1 }).toArray(),
+    rooms: () => rooms.find({}, {projection:{'body.evidence':0}}).sort({ 'body.created': -1 }).toArray(),
     async discover(table, since, matches, filter) {
       const collection = table === 'rooms' ? rooms : requests;
       const cursor = collection.find({ ...filter, 'body.created': { $gt: since } }).sort({ 'body.created': -1 });
       if (table === 'rooms') cursor.project({
-        'body.items': 0, 'body.messages': 0, 'body.proof': 0, 'body.members': 0, 'body.payments': 0
+        'body.evidence': 0, 'body.items': 0, 'body.messages': 0, 'body.proof': 0, 'body.members': 0, 'body.payments': 0
       });
       const results = [];
       for await (const { body } of cursor) {
@@ -171,6 +199,9 @@ async function connectMongo() {
       'body.stage': 1, 'body.deadline': 1, 'body.hostId': 1, 'body.members.id': 1, 'body.members.userId': 1,
       'body.payments.buyer': 1, 'body.payments.handoffAt': 1, 'body.payments.report.status': 1, 'body.hostRatings': 1
     } }).toArray(),
+    dueRooms: now => rooms.find({ 'body.payments': { $elemMatch: {
+      protectUntil: { $lte: now }, releasedAt: { $exists: false }
+    } } }).limit(50).toArray(),
     async saveRoom(room, previous) {
       const revision = randomUUID();
       if (Buffer.byteLength(JSON.stringify(room)) > 3500000) {

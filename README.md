@@ -48,10 +48,10 @@ Open [http://localhost:3080](http://localhost:3080/). To test both roles, sign i
 | `COMMONCART_DB` | Optional path for the local SQLite database. Defaults to `commoncart.sqlite` at the repo root. |
 | `MONGODB_URI` | MongoDB connection string. Enables MongoDB locally and is required on Vercel. |
 | `MONGODB_DATABASE` | MongoDB database name. Defaults to `commoncart`. |
-| `COMMONCART_ADMIN_PASSWORD` | Optional initial admin password for MongoDB, 12–128 characters. Used only if the hosted admin account has yet to be created. |
+| `COMMONCART_ADMIN_PASSWORD` | Initial admin password for SQLite or MongoDB, 12–128 characters. Only activates an unconfigured account. |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Optional Razorpay Test Mode credentials. Leave both unset for built-in simulated checkout. |
 
-For SQLite, run `node server.mjs --setup-admin` and provide an 8–128 character password on standard input, then start the app and sign in as `admin`. With MongoDB, set the hosted admin password before starting the app, then sign in as `admin`.
+Startup reserves one support account on both databases. Sign in as `admin` or `admin@gmail.com`. New accounts remain locked until you set `COMMONCART_ADMIN_PASSWORD` on the server and restart or redeploy. Changing or removing this variable does not reset existing passwords. For SQLite you can also set or reset the password with `node server.mjs --setup-admin` and 8–128 characters on standard input.
 
 ## Deploy on Vercel
 

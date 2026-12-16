@@ -25,6 +25,8 @@ export function orderProgress(room) {
   if (room.closed) return 'Room closed · all transactions settled';
   if (room.stage === 'placed') {
     const held = room.payments.filter(payment => payment.status === 'Held');
+    if (held.length && held.every(p=>p.handoffAt))
+      return held.some(p=>p.protectedAmount) ? 'Collected · payment protected' : 'Collected · dispute in progress';
     if (room.delivery && held.length) {
       if (room.delivery.readyAt != null) return 'Ready for pickup';
       return room.delivery.dispatchedAt ? 'Out for delivery' : 'Order placed · awaiting delivery';

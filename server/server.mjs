@@ -1,3 +1,4 @@
+import { issueAction } from './orders/issues.mjs';
 import { groupItems } from '../public/scripts/progress.js';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -35,15 +36,20 @@ const digest = token => createHash('sha256').update(token).digest('hex');
 const loginAttempts = new Map();
 const adminEmail = 'admin@gmail.com';
 const adminName = 'admin';
-if (!db.local && process.env.COMMONCART_ADMIN_PASSWORD && !(await db.admin())) {
+const setupAdmin = process.argv.includes('--setup-admin');
+if (!setupAdmin) {
+  const existing = await db.admin();
   const password = process.env.COMMONCART_ADMIN_PASSWORD;
-  if (password.length < 12 || password.length > 128) throw new Error('The hosted admin password must contain 12–128 characters.');
-  const salt = randomBytes(16).toString('hex');
-  const hash = (await derive(password, salt, 64)).toString('hex');
-  await db.provisionAdmin({ email: adminEmail, name: adminName, salt, hash });
-  if (!(await db.admin())) throw new Error('Could not provision the hosted admin.');
+  if (!existing || (existing.pending && password)) {
+    if (password && (password.length < 12 || password.length > 128))
+      throw new Error('The initial admin password must contain 12–128 characters.');
+    const salt = randomBytes(16).toString('hex');
+    // Reserve the account without a usable login until a password is configured.
+    const hash = password ? (await derive(password, salt, 64)).toString('hex') : '';
+    await db.provisionAdmin({ email: adminEmail, name: adminName, salt, hash });
+  }
 }
-if (process.argv.includes('--setup-admin')) {
+if (setupAdmin) {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const password = Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
@@ -95,6 +101,14 @@ function decodeRoom(row) {
   const room = typeof row.body === 'string' ? JSON.parse(row.body) : row.body;
   room[storedBody] = row.revision || row.body;
   return room;
+}
+function caseImage(room, data, member) {
+  const p = room.payments.find(p => p.buyer === data.buyer);
+  const c = p?.issues?.find(i => i.id === data.issue);
+  if (!c || (member && member.id !== p.buyer && (member.id !== room.hostId || c.private))) fail(403,'Evidence unavailable.');
+  const key = data.vendor ? c.vendor?.photo : c.photo;
+  if (!key || !room.evidence?.[key]) fail(404,'Photo unavailable.');
+  return { image:room.evidence[key] };
 }
 async function save(room) {
   const version = await db.saveRoom(room, room[storedBody]);
@@ -213,7 +227,7 @@ async function api(req, url) {
       account = { id, name };
     } else {
       const hash = await derive(data.password, account?.salt || 'invalid-account', 64);
-      if (!account || !timingSafeEqual(hash, Buffer.from(account.hash, 'hex'))) fail(401, 'Email or password is incorrect.');
+      if (!account?.hash || !timingSafeEqual(hash, Buffer.from(account.hash, 'hex'))) fail(401, 'Email or password is incorrect.');
     }
     const token = randomBytes(32).toString('hex');
     await db.addSession(digest(token), account.id, now + 7 * day, now);
@@ -244,7 +258,10 @@ async function api(req, url) {
       });
       const active = rooms.filter(room =>
         room.stage !== 'expired' && !roomClosed(room));
-      return { cases: url.searchParams.has('activity') ? [] : rooms.flatMap(supportCases), active: active.map(room => ({
+      const issues = rooms.flatMap(r => r.payments.flatMap(p => (p.issues || []).map(issue => ({
+        room:r.id, buyer:p.buyer, name:p.name, store:r.store, host:r.host, issue
+      }))));
+      return { issues, cases: url.searchParams.has('activity') ? [] : rooms.flatMap(supportCases), active: active.map(room => ({
         ...publicRoom(room), entries: room.items.length, messages: room.messages.length, people: room.members.length
       })) };
     }
@@ -254,7 +271,9 @@ async function api(req, url) {
     if (!row) fail(404, 'Room not found.');
     const room = decodeRoom(row);
     updateOrder(room);
-    decide(room, data);
+    if (data.action === 'issue-image') return caseImage(room,data);
+    if (data.issue) issueAction(room,room.payments.find(p => p.buyer === data.buyer),'Support',data,Date.now(),validProofImage);
+    else decide(room, data);
     await save(room);
     return { ok: true };
   }
@@ -265,7 +284,7 @@ async function api(req, url) {
       const member = room.members.find(person => person.userId === user.id);
       const hosting = member.id === room.hostId;
       const reported = room.payments.some(p => (hosting || p.buyer === member.id) &&
-        p.report && p.report.status !== 'resolved');
+        ((p.report && p.report.status !== 'resolved') || p.issues?.some(c => (!hosting || !c.private) && !['Resolved','Withdrawn'].includes(c.status))));
       const { id, store, pickup, created, stage } = room;
       return { id, store, pickup, created, stage, hosting, reported, closed: roomClosed(room) };
     });
@@ -370,6 +389,7 @@ async function api(req, url) {
     return { room: memberView(room, member.token), token: member.token };
   }
   if (!member) fail(403, 'Join the room first.');
+  if (data.action === 'issue-image') return caseImage(room,data,member);
   if (data.action === 'item-image') {
     const item = room.items.find(entry => entry.id === data.item && (member.id === room.hostId || entry.buyer === member.id));
     if (!item?.image) fail(404, 'Screenshot not found.');
@@ -475,6 +495,7 @@ async function api(req, url) {
       item.status = 'Agreed';
     }
   } else {
+    if (data.action === 'report') fail(409, 'Refresh CartUp and select the affected items.');
     const error = orderAction(room, member, data);
     if (error) { await save(room); fail(409, error); }
   }
@@ -540,7 +561,11 @@ const server = createServer(async (req, res) => {
   }
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
-  try { res.end(JSON.stringify(await api(req, url))); }
+  try {
+    const result = await api(req, url);
+    res.setHeader('X-Server-Time', String(Date.now()));
+    res.end(JSON.stringify(result));
+  }
   catch (error) {
     res.statusCode = error.status || 500;
     if (!error.status) console.error(error);
@@ -558,14 +583,32 @@ export async function handleWeb(request) {
     async *[Symbol.asyncIterator]() { if (request.body) yield* request.body; }
   };
   const headers = { 'Cache-Control': 'no-store' };
-  try { return Response.json(await api(req, url), { headers }); }
+  try {
+    const result = await api(req, url);
+    headers['X-Server-Time'] = String(Date.now());
+    return Response.json(result, { headers });
+  }
   catch (error) {
     if (!error.status) console.error(error);
     return Response.json({ error: error.status ? error.message : 'Something went wrong on the server.' },
       { headers, status: error.status || 500 });
   }
 }
+// Standalone servers persist expired holds even when all clients are offline.
+// Request-time reconciliation also covers restarts and serverless deployments.
+async function settleDue() {
+  try {
+    const now = Date.now();
+    for (const row of await db.dueRooms(now)) {
+      const room = decodeRoom(row);
+      updateOrder(room,now);
+      await db.saveRoom(room,room[storedBody]); // Concurrent edits retry on the next pass.
+    }
+  } catch (error) { console.error('Protection settlement delayed',error.message); }
+  finally { setTimeout(settleDue,15000).unref(); }
+}
 export function startServer() {
+  settleDue();
   const shareOnNetwork = process.argv.includes('--lan');
   server.listen(Number(process.env.PORT || 3080), process.env.HOST || (shareOnNetwork ? '0.0.0.0' : '127.0.0.1'), () => {
   const port = server.address().port;

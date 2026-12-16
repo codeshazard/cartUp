@@ -121,6 +121,9 @@ test('pickup requires all items and the buyer code, then pays out once', () => {
   assert.match(orderAction(room, host, { ...pickup, code: '000000' }, hour), /did not match/);
   assert.equal(roomClosed(room), false);
   orderAction(room, host, pickup, hour);
+  updateOrder(room,hour+30*minute-1);
+  assert.equal(room.payments[0].payout,0);
+  updateOrder(room,hour+30*minute);
   assert.equal(room.payments[0].payout, 1500);
   assert.equal(roomClosed(room), true);
   assert.throws(() => orderAction(room, host, pickup, hour), /previous decision/);
@@ -189,6 +192,8 @@ test('delivery estimates never start pickup or settle a payment', () => {
   assert.throws(() => orderAction(room, host, { action: 'extend', minutes: 10, until }, until + minute));
   orderAction(room, buyer, { action: 'pickup-response', response: 'On my way' }, until + minute);
   orderAction(room, host, { action: 'handoff', buyer: buyer.id, code: room.payments[0].code, checkedItems: ['milk','tea'] }, until + 2 * minute);
+  assert.equal(roomClosed(room),false);
+  updateOrder(room,until+32*minute);
   assert.equal(roomClosed(room), true);
 });
 
@@ -212,4 +217,114 @@ test('uncollected reports require an expired pickup window and leave payment hel
   orderAction(room, host, action, room.pickupEnds);
   assert.equal(room.payments[0].report.status, 'open');
   assert.equal(room.payments[0].status, 'Held');
+});
+
+import { issueAction } from '../server/orders/issues.mjs';
+const claim = { action:'issue-open', category:'Missing', note:'One missing', lines:[{id:'milk',quantity:1}] };
+test('item claims use agreed line totals, require damage proof and prevent duplicate claims', () => {
+  const room = placed();
+  assert.throws(()=>orderAction(room,buyer,{...claim,category:'Damaged'},hour),/photo/);
+  assert.throws(()=>orderAction(room,other,claim,hour),/payment/);
+  orderAction(room,buyer,claim,hour);
+  assert.equal(room.payments[0].issues[0].amount,500);
+  assert.throws(()=>orderAction(room,buyer,claim,hour),/quantities/);
+  assert.equal(orderView(room,host).payments[0].remaining[0].quantity,1);
+});
+test('unaffected pickup pays only the undisputed balance and admin cannot over-refund', () => {
+  const room = placed(), p = room.payments[0];
+  orderAction(room,buyer,claim,hour);
+  orderAction(room,host,{action:'handoff',buyer:'b',code:p.code,checkedItems:['milk','tea']},hour);
+  assert.equal(p.payout,0);
+  updateOrder(room,hour+30*minute);
+  assert.equal(p.payout,1000);
+  assert.equal(p.status,'Held');
+  updateOrder(room,2*hour);
+  const c = p.issues[0];
+  assert.equal(c.status,'Support review');
+  const decision = {action:'issue-decide',issue:c.id,version:c.history.length,note:'Confirmed',refund:500};
+  assert.throws(()=>issueAction(room,p,'Support',{...decision,refund:501},2*hour),/exceeds/);
+  issueAction(room,p,'Support',decision,2*hour);
+  assert.equal(p.refund,500);
+  assert.equal(p.payout,1000);
+  assert.ok(roomClosed(room));
+  assert.throws(()=>issueAction(room,p,'Support',decision,2*hour));
+});
+test('after-pickup private case is hidden from host and paid amount stays on record', () => {
+  const room = placed(), p = room.payments[0];
+  orderAction(room,host,{action:'handoff',buyer:'b',code:p.code,checkedItems:['milk','tea']},hour);
+  assert.throws(()=>orderAction(room,buyer,claim,5*hour),/window/);
+  orderAction(room,buyer,{...claim,category:'Safety'},5*hour);
+  const c=p.issues[0];
+  assert.equal(orderView(room,host).payments[0].issues.length,0);
+  assert.throws(()=>orderAction(room,host,{action:'issue-message',buyer:'b',issue:c.id,note:'test'},5*hour));
+  issueAction(room,p,'Support',{action:'issue-decide',issue:c.id,version:1,refund:300,note:'Verified'},5*hour);
+  assert.equal(p.payout,1500);
+  assert.equal(p.adjustmentRefund,300);
+});
+test('vendor rejection requires proof and buyer consent, and leaves escalation available',()=>{
+  const room = placed(), p = room.payments[0];
+  orderAction(room,buyer,claim,hour);
+  const c=p.issues[0];
+  const send = (role,action,extra={}) => issueAction(room,p,role,{issue:c.id,version:c.history.length,action,...extra},hour,photo=>photo==='test');
+  send('Host','issue-contact');
+  assert.throws(()=>send('Host','issue-result',{outcome:'Rejected',note:'Rejected'}));
+  send('Host','issue-result',{outcome:'Rejected',note:'Rejected',photo:'test'});
+  assert.equal(c.status,'Buyer review');
+  assert.equal(p.status,'Held');
+  send('Buyer','issue-escalate');
+  assert.equal(c.status,'Support review');
+});
+
+function collectTestOrder() {
+  const room = placed();
+  orderAction(room,host,{action:'handoff',buyer:'b',code:room.payments[0].code,checkedItems:['milk','tea']},hour);
+  return room;
+}
+test('only the buyer can release early, ending standard protection exactly once',()=>{
+  const room=collectTestOrder(), p=room.payments[0];
+  const release={action:'release-payment',amount:1500,buyer:'b'};
+  assert.throws(()=>orderAction(room,host,release,hour));
+  orderAction(room,buyer,release,hour+minute);
+  assert.equal(p.payout,1500);
+  assert.throws(()=>orderAction(room,buyer,release,hour+minute));
+  assert.throws(()=>orderAction(room,buyer,claim,hour+minute),/window/);
+  updateOrder(room,3*hour);
+  assert.equal(p.ledger.filter(row=>row.label==='Released to host').length,1);
+});
+test('partial refund requires host confirmation and only the remainder reaches mediation',()=>{
+  const room=collectTestOrder(),p=room.payments[0];
+  orderAction(room,buyer,claim,hour+minute);
+  const c=p.issues[0];
+  const send=(role,action,extra={})=>issueAction(room,p,role,{issue:c.id,version:c.history.length,action,...extra},hour+2*minute,()=>true);
+  send('Host','issue-contact');
+  send('Host','issue-result',{outcome:'Partial refund',note:'Store approved',refund:300,photo:'proof'});
+  assert.equal(p.refund,0);
+  assert.throws(()=>send('Buyer','issue-accept'));
+  assert.throws(()=>send('Buyer','issue-refund',{refund:300}));
+  assert.throws(()=>send('Host','issue-refund',{refund:500}));
+  send('Host','issue-refund',{refund:300});
+  assert.throws(()=>send('Host','issue-refund',{refund:300}));
+  assert.equal(p.refund,300);
+  assert.equal(orderView(room,buyer).payments[0].disputed,200);
+  assert.equal(orderView(room,buyer).payments[0].protectedAmount,1000);
+  send('Buyer','issue-escalate');
+  updateOrder(room,2*hour);
+  assert.equal(p.payout,1000);
+  assert.throws(()=>issueAction(room,p,'Support',{issue:c.id,version:c.history.length,action:'issue-decide',refund:201,note:'Review'},2*hour));
+  issueAction(room,p,'Support',{issue:c.id,version:c.history.length,action:'issue-decide',refund:100,note:'Review'},2*hour);
+  assert.deepEqual([p.payout,p.refund],[1100,400]);
+});
+test('full refund closes only affected claim and expiry preserves refunded money',()=>{
+  const room=collectTestOrder(),p=room.payments[0];
+  orderAction(room,buyer,claim,hour+30*minute-1);
+  const c=p.issues[0];
+  const send=(action,extra={})=>issueAction(room,p,'Host',{issue:c.id,version:c.history.length,action,...extra},2*hour,()=>true);
+  updateOrder(room,hour+30*minute);
+  assert.equal(p.payout,1000);
+  send('issue-contact');
+  send('issue-result',{outcome:'Full refund',note:'Ok',photo:'proof'});
+  send('issue-refund',{refund:500});
+  assert.throws(()=>send('issue-refund',{refund:500}));
+  assert.deepEqual([p.payout,p.refund,c.status],[1000,500,'Resolved']);
+  assert.throws(()=>orderAction(collectTestOrder(),buyer,claim,hour+30*minute),/window/);
 });

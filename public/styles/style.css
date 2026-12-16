@@ -228,3 +228,37 @@ input::placeholder,#auth-form input::placeholder{font-weight:500;color:var(--mut
 [data-theme=dark] #my-orders .order-link {box-shadow:4px 4px var(--blue)}
 [data-theme=dark] #my-orders strong {font:italic 1.1rem Archivo,sans-serif}
 [data-theme=dark] :is(input,textarea,select):focus {border-color:var(--accent)}
+
+.has-tracking #room-switch {grid-template-columns:1fr 1fr 1.35fr}
+#room-body.tracking #cart-panel, #room-body.has-tracking:not(.tracking)>#order-flow {display:none}
+#room-body.has-tracking #room-switch button {font-size:clamp(.78rem,3.6vw,.94rem);padding-inline:3px}
+#order-controls .delivery-panel {display:grid;gap:12px;background:var(--panel);padding:16px}
+.delivery-panel :is(p,h3,ol,form) {margin:0}
+.delivery-panel form p:empty {display:none}
+.delivery-panel details {border-top:1px solid var(--rule)}
+.delivery-panel summary {padding:13px 0;cursor:pointer;color:var(--accent)}
+.delivery-panel details button {background:var(--soft);color:var(--ink);border:var(--line)}
+.delivery-steps {display:flex;list-style:none;padding:0;gap:5px}
+.delivery-steps li {flex:1;text-align:center;font-size:.8rem;font-weight:800;color:var(--muted);border-top:5px solid var(--rule);padding-top:7px}
+.delivery-steps .reached {border-color:var(--accent)}
+.delivery-steps [aria-current] {color:var(--accent)}
+#room[data-stage=placed] #order-flow>p:first-of-type {order:6}
+
+.issue-box,#support-issues {display:grid;gap:12px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.issue-box {background:var(--panel);border:var(--line);box-shadow:var(--shadow);padding:12px;overflow-wrap:anywhere;margin:12px 0}
+.issue-box ol {border-left:3px solid var(--accent);padding-left:14px;list-style:none;font-size:.86rem}
+.issue-box li+li {margin-top:10px}
+.issue-box form p:empty,.issue-box div:empty {display:none}
+.issue-box textarea {width:100%;min-height:90px}
+.issue-box button {background:var(--soft);color:var(--ink);border:var(--line)}
+.issue-box form:has(input) button {background:var(--blue);color:white}
+.order-card fieldset {min-width:0}
+.order-card input[type=file] {width:100%;font-size:.8rem}
+
+.protection,.balance-sheet {display:grid;gap:10px;padding:14px;background:var(--panel);border:var(--line);box-shadow:var(--shadow)}
+.balance-sheet div {display:flex;justify-content:space-between;gap:8px}
+.protection strong {font:1.8rem Archivo,sans-serif;color:var(--accent);font-variant-numeric:tabular-nums}
+.protection progress {width:100%;accent-color:var(--accent)}
+.issue-box .pay-track button {background:white;color:var(--blue);border:0}
+.issue-box .pay-track span {font-size:.91rem}
+.issue-box .pay-alternative {min-height:44px}

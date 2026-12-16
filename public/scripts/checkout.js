@@ -73,6 +73,162 @@ export async function proofData(file) {
     reader.readAsDataURL(file);
   });
 }
+﻿function choice(name, title, values) {
+  const label = element('label', title);
+  const select = element('select');
+  select.name = name;
+  for (const value of values) select.add(new Option(value, value));
+  label.append(select);
+  return label;
+}
+const photoField = title => input('photo',title,{type:'file',accept:'image/jpeg,image/png,image/webp',required:false});
+async function evidence(file) {
+  if (!file?.size) return;
+  if (file.size > 12000000) throw Error('Choose a photo under 12 MB.');
+  const original = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1,1100/Math.max(original.width,original.height));
+  canvas.width = Math.round(original.width*scale);
+  canvas.height = Math.round(original.height*scale);
+  canvas.getContext('2d').drawImage(original,0,0,canvas.width,canvas.height);
+  original.close();
+  for (const quality of [.84,.66,.46,.3]) {
+    const src = canvas.toDataURL('image/jpeg',quality);
+    if (src.length <= 200000) return src;
+  }
+  throw Error('Crop the image and try again.');
+}
+function issueForm(room,p,send) {
+  const ended = p.handoffAt && (!p.protectUntil || p.releasedAt);
+  const details = element('details');
+  const lines = element('fieldset');
+  lines.append(element('legend','Affected quantities'));
+  const claimed = new Set((p.issues || []).filter(c=>c.status !== 'Withdrawn').flatMap(c=>c.lines.map(l=>l.id)));
+  const options = room.items.filter(i=>i.status === 'Agreed' && i.buyer === p.buyer && !claimed.has(i.id));
+  if (!options.length) return element('span');
+  const total = element('strong');
+  const selected = () => options.map((item,index)=>({id:item.id,quantity:Number(lines.querySelectorAll('input')[index].value)})).filter(l=>l.quantity);
+  for (const i of options) lines.append(input('qty',i.name+' · '+i.quantity+' ordered',{type:'number',min:0,max:i.quantity,value:0}));
+  lines.oninput = () => {
+    total.textContent = 'Affected amount · '+money(options.reduce((sum,i,index)=>sum+Math.round(i.paise*Number(lines.querySelectorAll('input')[index].value)/i.quantity),0));
+  };
+  lines.oninput();
+  const category = choice('category','What went wrong?', ended ? ['Safety','Host conduct','Payment'] : ['Damaged','Spoiled','Wrong item','Missing','Quantity','Quality','Pricing','Other','Safety','Host conduct','Payment']);
+  const help = element('p');
+  const photo = photoField('Evidence · photo or screenshot');
+  category.onchange = () => {
+    const value = category.querySelector('select').value;
+    const required = ['Damaged','Spoiled','Wrong item','Quality'].includes(value);
+    photo.querySelector('input').required = required;
+    help.textContent = ['Safety','Host conduct','Payment'].includes(value) ?
+      'Private to support. Your host cannot see the report or evidence.' :
+      'Shared with the host and support. '+(required?'A photo is required.':'A photo is optional.');
+  };
+  category.onchange();
+  details.append(element('summary',ended?'Contact support':'Report a problem'),element('p',ended?'Standard protection ended. Private concerns still go to support.':'Enter affected quantities. Leave other items at zero. Report problems before protection ends, up to 30 minutes after pickup.'),
+    form('Submit report',[lines,total,category,help,photo,input('note','What happened?',{maxLength:500})], async data=>{
+      const affected = selected();
+      if (!affected.length) throw Error('Select at least one affected item.');
+      return send('issue-open',{lines:affected,category:data.category,note:data.note,photo:await evidence(data.photo)});
+    }));
+  return details;
+}
+function issuePanel(c,role,send) {
+  const box = element('article');
+  box.className = 'issue-box';
+  const act = (action,extra={}) => send('issue-'+action,{issue:c.id,version:c.history.length,...extra});
+  box.append(element('strong',c.category+' · '+money(c.amount)),element('h3',c.status));
+  if (c.private) box.append(element('small','Private · buyer and support only'));
+  for (const l of c.lines) box.append(element('p',l.quantity+' × '+l.name+' · '+money(l.amount)));
+  const log = element('ol');
+  for (const h of c.history) log.append(element('li',new Date(h.at).toLocaleString('en-IN')+' · '+h.actor+' — '+h.text));
+  box.append(log);
+  if (c.deadline) box.append(element('small','Escalates to support at '+new Date(c.deadline).toLocaleString('en-IN')));
+  for (const vendor of [false,true]) {
+    if (!(vendor ? c.vendor?.photo : c.photo)) continue;
+    const preview = element('div');
+    box.append(form(vendor?'View vendor proof':'View buyer evidence',[],async()=>{
+      const result = await act('image',{vendor});
+      const photo = element('img');
+      photo.className = 'proof';
+      photo.alt = vendor?'Vendor response':'Buyer evidence';
+      photo.src = result.image;
+      const link = element('a','Download evidence');
+      link.download = 'evidence.jpg';
+      link.href = result.image;
+      preview.replaceChildren(photo,link);
+    }),preview);
+  }
+  if (c.status === 'Resolved') box.append(element('strong','Simulated refund · '+money(c.refund)));
+  if (['Resolved','Withdrawn'].includes(c.status)) return box;
+  const reviewing = c.status === 'Support review';
+  const remaining = c.amount - (c.refund || 0);
+  if (c.refund) box.append(element('strong','Refund sent · '+money(c.refund)),element('p','Still disputed · '+money(remaining)));
+  const amount = () => input('refund',c.refund?'Additional refund (₹)':'Buyer refund (₹)',{type:'number',min:0,max:remaining/100,step:'.01'});
+  const note = title => input('note',title,{maxLength:500});
+  if (role === 'Support' && reviewing) {
+    box.append(form('Record decision',[amount(),note('Reason')],d=>act('decide',{refund:Math.round(Number(d.refund)*100),note:d.note})));
+  }
+  if (role === 'Host' && !reviewing && !c.vendor) {
+    if (c.status === 'Awaiting host') box.append(form('Acknowledge',[],()=>act('ack')));
+    if (c.status !== 'Vendor contacted') {
+      const complaint = element('textarea');
+      complaint.readOnly = true;
+      complaint.setAttribute('aria-label','Complaint for vendor');
+      complaint.value = c.category+' · '+c.lines.map(l=>l.quantity+' × '+l.name).join(', ')+' — '+c.history[0].text;
+      box.append(element('p','Contact the store in its app. Copy this description and attach the evidence.'),complaint,
+        form('Mark vendor contacted',[],()=>act('contact')));
+    } else {
+      const outcome = choice('outcome','Vendor response',['Full refund','Partial refund','Replacement','Store credit','Rejected']);
+      const partial = amount();
+      outcome.onchange = () => {
+        partial.hidden = outcome.querySelector('select').value !== 'Partial refund';
+        partial.querySelector('input').disabled = partial.hidden;
+      };
+      outcome.onchange();
+      const proof = photoField('Vendor confirmation · required');
+      proof.querySelector('input').required = true;
+      box.append(form('Send outcome to buyer',[outcome,partial,proof,note('Vendor response details')],async d=>
+        act('result',{outcome:d.outcome,refund:Math.round(Number(d.refund)*100),note:d.note,photo:await evidence(d.photo)})));
+    }
+  }
+  const owed = c.vendor && c.vendor.refund > (c.refund || 0);
+  if (c.vendor && !reviewing && role === 'Host') {
+    const slider = value => slideControl('Send a simulated refund of '+money(value),
+      'Slide to refund · '+money(value),()=>act('refund',{refund:value}));
+    if (owed) {
+      box.append(element('p','Vendor confirmed '+money(c.vendor.refund)+'. Slide to send it to the buyer.'),slider(c.vendor.refund));
+    } else if (!c.vendor.refund) {
+      const voluntary = element('details');
+      const field = amount();
+      const control = field.querySelector('input');
+      control.min = '0.01';
+      const slot = element('div');
+      control.oninput = () => {
+        slot.replaceChildren();
+        if (control.validity.valid) slot.append(slider(Math.round(control.valueAsNumber*100)));
+      };
+      voluntary.append(element('summary','Offer a voluntary refund'),element('p','This reduces your payout. Store credits are not automatically converted to cash.'),field,slot);
+      box.append(voluntary);
+    }
+  }
+  if (role === 'Buyer' && owed && !reviewing)
+    box.append(element('strong','Waiting for host to send '+money(c.vendor.refund)));
+  if (role === 'Buyer' && c.vendor && !reviewing && !owed) {
+    const label = 'Accept outcome · '+money(c.refund || 0)+' refunded';
+    box.append(element('p','Accept only after verifying any promised replacement or credit.'),
+      form(label,[],()=>{if(confirm(label+' and close this case?')) return act('accept')}));
+  }
+  box.append(form('Send case message',[note('Message')],d=>act('message',d)));
+  if (role !== 'Support' && !reviewing) {
+    box.append(form('Ask support to review',[],()=>act('escalate')));
+    if (role === 'Buyer' && !c.vendor) box.append(form('Withdraw report',[],()=>{
+      if(confirm('Withdraw this report without a refund?')) return act('withdraw');
+    }));
+  }
+  return box;
+}
+
 const pickupChecks = new Set();
 function caseCard(room, payment, action) {
   const card = element('article');
@@ -88,7 +244,40 @@ function caseCard(room, payment, action) {
     card.append(element('p', 'Check your items before sharing your pickup code.'), code);
   }
   if (!report) {
-    if (payment.status === 'Held' && room.delivery?.readyAt != null) {
+    if (payment.protectUntil && !payment.releasedAt && payment.protectedAmount > 0) {
+      const protection = element('section');
+      protection.className = 'protection';
+      const timer = element('strong');
+      timer.dataset.protection = payment.protectUntil;
+      const bar = element('progress');
+      bar.max = 1800;
+      bar.setAttribute('aria-label','Protection time remaining');
+      protection.append(element('b','Collected · '+money(payment.protectedAmount)+' protected'),timer,bar);
+      if (!room.me.host && payment.protectedAmount) {
+        protection.append(element('p','Check your items before releasing payment. Open disputes stay on hold.'),
+          form('Release '+money(payment.protectedAmount)+' now',[],()=>{
+            if (confirm('End protection now? You cannot file new product claims after release.'))
+              return send('release-payment',{amount:payment.protectedAmount});
+          }));
+      }
+      card.append(protection);
+    }
+    if (payment.ledger?.length) {
+      const log = element('details');
+      log.append(element('summary','Payment history'));
+      for (const row of payment.ledger)
+        log.append(element('p',new Date(row.at).toLocaleString('en-IN')+' · '+row.label+' · '+money(row.amount)));
+      if (payment.releaseReason) log.append(element('small',payment.releaseReason));
+      card.append(log);
+    }
+    const remaining = payment.remaining;
+    const pending = !payment.handoffAt && (!remaining || remaining.length);
+    if (payment.issues?.length) card.append(element('h3','Issues · '+payment.issues.length));
+    if (payment.disputed) card.append(element('strong',money(payment.disputed)+' under review'));
+    if (payment.originalSettlement) card.append(element('p','After-pickup refund adjustments · '+money(payment.adjustmentRefund || 0)));
+    if (payment.handoffAt && payment.status === 'Held') card.append(element('p','Collected · simulated host payout '+money(payment.payout || 0)));
+    if (!pending && !payment.handoffAt && payment.disputed) card.append(element('p','Pickup paused for disputed items.'));
+    if (pending && payment.status === 'Held' && room.delivery?.readyAt != null) {
       if (room.me.host) {
         const missing = form('Report uncollected order', [], () => {
           if (confirm('Open a report for ' + payment.name + '? Payment will stay held for resolution.'))
@@ -96,7 +285,7 @@ function caseCard(room, payment, action) {
         });
         missing.classList.add('uncollected');
         missing.hidden = Date.now() < room.delivery.until;
-        card.append(missing);
+        if (!payment.issues?.some(c => c.status !== 'Withdrawn')) card.append(missing);
       }
       if (payment.response) card.append(element('strong', payment.response));
       if (!room.me.host) {
@@ -107,11 +296,12 @@ function caseCard(room, payment, action) {
         }
       }
     }
-    if (room.me.host && payment.status === 'Held' && (!room.delivery || room.delivery.readyAt != null)) {
+    if (pending && room.me.host && payment.status === 'Held' && (!room.delivery || room.delivery.readyAt != null)) {
       const checklist = element('fieldset');
       checklist.className = 'pickup-checklist';
       checklist.append(element('legend', 'Items for ' + payment.name));
-      const items = room.items.filter(item => item.buyer === payment.buyer && item.status === 'Agreed');
+      const items = room.items.filter(item => item.buyer === payment.buyer && item.status === 'Agreed')
+        .map(i=>remaining ? {...i,quantity:remaining.find(l=>l.id===i.id)?.quantity} : i).filter(i=>i.quantity);
       for (const item of items) {
         const row = input('checkedItem', item.quantity + ' × ' + item.name, {
           type: 'checkbox', value: item.id, checked: pickupChecks.has(item.id)
@@ -131,12 +321,8 @@ function caseCard(room, payment, action) {
       card.append(form('Confirm pickup', [checklist, input('code', 'Buyer’s pickup code', { inputMode: 'numeric', maxLength: 6 })],
         data => send('handoff', { code: data.code, checkedItems: items.filter(item => pickupChecks.has(item.id)).map(item => item.id) })));
     }
-    const details = element('details');
-    details.append(element('summary', 'Report a problem'), form('File report', [
-      input('note', 'What happened?', { maxLength: 500 }),
-      input('safety', 'Safety concern · send directly to support', { type: 'checkbox', required: false })
-    ], data => send('report', { note: data.note, safety: data.safety === 'on' })));
-    card.append(details);
+    for (const c of payment.issues || []) card.append(issuePanel(c,room.me.host?'Host':'Buyer',send));
+    if (!room.me.host && (payment.status === 'Held' || payment.handoffAt)) card.append(issueForm(room,payment,send));
     return card;
   }
   card.append(element('p', 'Report ' + report.status + ' · ' + report.from + ' · ' + report.note));
@@ -163,28 +349,52 @@ function deliveryPanel(room, action) {
   panel.className = 'payment-summary';
   const delivery = room.delivery;
   const ready = delivery.readyAt != null;
-  panel.append(element('h3', ready ? 'Pickup at ' + room.pickup : 'Delivery updates'));
-  if (!ready) {
-    panel.append(element('p', delivery.eta ? 'Estimated arrival · ' + new Date(delivery.eta).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) :
-      'No estimate yet. Pickup starts when the host confirms arrival.'));
-  }
+  panel.classList.add('delivery-panel');
+  const dispatched = Boolean(delivery.dispatchedAt);
+  const steps = element('ol');
+  steps.className = 'delivery-steps';
+  const current = ready ? 2 : dispatched ? 1 : 0;
+  ['Placed', 'On the way', 'Pickup'].forEach((name, index) => {
+    const step = element('li', name);
+    if (index === current) step.setAttribute('aria-current', 'step');
+    if (index <= current) step.className = 'reached';
+    steps.append(step);
+  });
+  panel.append(steps);
+  const time = value => new Date(value).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+  panel.append(element('h3', ready ? 'Pickup at ' + room.pickup :
+    delivery.eta ? 'Estimated arrival · ' + time(delivery.eta) : 'Arrival time unknown'));
+  if (ready) panel.append(element('p', 'Pickup deadline · ' + time(delivery.until)));
+  else if (!room.me.host) panel.append(element('p', 'Wait for the host to confirm arrival before heading to ' + room.pickup + '.'));
   if (room.payments.some(p => p.status === 'Held' && p.report))
     panel.append(element('p', 'Delivery updates continue. Pickup and payment release are paused for reported orders.'));
   if (!room.me.host) return panel;
-  if (!ready) {
-    panel.append(form('Update ETA', [
-      input('minutes', 'Minutes until arrival', { type: 'number', min: '1', max: '1440', step: '1', required: false, placeholder: 'Leave blank if unknown' })
-    ], data => action({ action: 'eta', minutes: Number(data.minutes) })));
-    if (!delivery.dispatchedAt) panel.append(form('Mark out for delivery', [], () => action({ action:'dispatch' })));
+  function optional(title, content) {
+    const details = element('details');
+    details.append(element('summary', title), content);
+    panel.append(details);
   }
-  const label = element('label', ready ? 'Extend pickup by' : 'Pickup duration after arrival');
+  if (!ready && !dispatched) {
+    panel.append(element('p', 'When the courier leaves the store, update everyone here.'),
+      form('Mark out for delivery', [], () => action({ action:'dispatch' })));
+  }
+  const label = element('label', ready ? 'Extend pickup by' : 'Pickup window');
   const select = element('select');
   select.name = 'minutes';
   for (const m of [10,15,30]) select.add(new Option(m + ' minutes', String(m), false, m === 15));
   label.append(select);
-  panel.append(form(ready ? 'Extend pickup' : 'Order received · notify buyers', [label], data =>
-    action({ action: ready ? 'extend' : 'ready', minutes: Number(data.minutes), until: delivery.until })));
-  if (!ready && room.payments.every(p => p.status === 'Held' && !p.report)) {
+  const arrival = form(ready ? 'Extend pickup' : 'Order received · notify buyers', [label], data =>
+    action({ action: ready ? 'extend' : 'ready', minutes: Number(data.minutes), until: delivery.until }));
+  if (!ready && !dispatched) optional('Already received the order?', arrival);
+  else {
+    if (!ready) panel.append(element('p', 'Confirm only once you have the order. The pickup window starts immediately.'));
+    panel.append(arrival);
+  }
+  if (!ready) optional(delivery.eta ? 'Change arrival estimate' : 'Add arrival estimate',
+    form('Update ETA', [input('minutes', 'Minutes until arrival', {
+      type:'number', min:'1', max:'1440', step:'1', required:false, placeholder:'Leave blank if unknown'
+    })], data => action({ action:'eta', minutes:Number(data.minutes) })));
+  if (!ready && room.payments.every(p => p.status === 'Held' && !p.report && !p.issues?.some(c => c.status !== 'Withdrawn'))) {
     const cancel = element('details');
     cancel.append(element('summary','Store cancelled the order?'), form('Confirm cancellation and refund', [], () => {
       if (confirm('Close the room and refund all held test payments?')) return action({action:'store-cancelled'});
@@ -198,7 +408,7 @@ function updateDelivery(room) {
   const alert = $('delivery-alert');
   const d = room?.delivery;
   if (!alert) return;
-  const active = d && !room.closed && room.stage === 'placed' && room.payments.some(p => p.status === 'Held');
+  const active = d && !room.closed && room.stage === 'placed' && room.payments.some(p => p.status === 'Held' && !p.handoffAt);
   alert.hidden = !active;
   if (!active) return;
   const now = Date.now();
@@ -206,7 +416,7 @@ function updateDelivery(room) {
   let text;
   if (d.readyAt != null) {
     if (host) for (const form of document.querySelectorAll('.uncollected')) form.hidden = now < d.until;
-    if (!room.payments.some(p => p.status === 'Held' && !p.report)) {
+    if (!room.payments.some(p => p.status === 'Held' && !p.report && !p.handoffAt && (!p.remaining || p.remaining.length))) {
       text = 'Order received · pickup paused during review';
     } else text = now < d.until ? 'Ready for pickup · ' + room.pickup :
       host ? 'Pickup window ended. Extend it or report any uncollected items.' : 'Pickup window ended. Request more time in Cart.';
@@ -222,7 +432,17 @@ function updateDelivery(room) {
     ' · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2,'0') : '';
 }
 
+function protectionTimers(room) {
+  const now = Date.now() + (room?.clockOffset || 0);
+  for (const timer of document.querySelectorAll('[data-protection]')) {
+    const s = Math.min(1800,Math.max(0,Math.ceil((Number(timer.dataset.protection)-now)/1000)));
+    timer.textContent = s ? Math.floor(s/60)+':'+String(s%60).padStart(2,'0') : 'Checking settlement…';
+    timer.nextElementSibling.value = s;
+    if (!s) timer.parentElement.querySelector('button')?.setAttribute('disabled','');
+  }
+}
 export function updateClock(room) {
+  protectionTimers(room);
   const deadline = room?.stage === 'locked' ? room.deadline : room?.stage === 'open' ? room.placementDeadline : null;
   const seconds = deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : null;
   const label = room?.stage === 'locked' ? 'Time to post proof' : 'Time to place and confirm order';
@@ -261,6 +481,9 @@ async function gatewayCheckout(action, amount) {
 function paymentControl(room, amount, action) {
   const pay = () => room.gatewayTest ? gatewayCheckout(action, amount) : action({ action: 'pay', amount });
   const label = room.gatewayTest ? 'Open Razorpay Test Checkout' : 'Pay ' + money(amount) + ' in test mode';
+  return slideControl(label,(room.gatewayTest ? 'Slide to checkout' : 'Slide to pay') + ' · ' + money(amount),pay);
+}
+function slideControl(label, captionText, pay) {
   const node = form(label, [], pay);
 
   const handle = node.querySelector('button');
@@ -269,7 +492,7 @@ function paymentControl(room, amount, action) {
   handle.setAttribute('aria-label', label + ' · confirm without sliding');
   const track = element('div');
   track.className = 'pay-track';
-  const caption = element('span', (room.gatewayTest ? 'Slide to checkout' : 'Slide to pay') + ' · ' + money(amount));
+  const caption = element('span',captionText);
   node.prepend(track);
   track.append(handle, caption);
   let drag;
@@ -366,10 +589,24 @@ export function renderCheckout(room, action) {
           data => action({ action: 'rate-host', rating: Number(data.rating) })));
     }
   }
-  if (room.delivery && room.stage === 'placed' && !room.closed && room.payments.some(p => p.status === 'Held'))
+  if (room.delivery && room.stage === 'placed' && !room.closed && room.payments.some(p => p.status === 'Held' && !p.handoffAt))
     controls.append(deliveryPanel(room, action));
+  if (room.me.host && room.stage === 'placed') {
+    const panel = element('section');
+    panel.className = 'balance-sheet';
+    panel.append(element('h3','Payment summary'));
+    const sum = key => room.payments.reduce((n,p)=>n+(p[key] || 0),0);
+    const pending = sum('amount')-sum('payout')-sum('refund')-sum('protectedAmount')-sum('disputed');
+    for (const [label,value] of [['Order total',sum('amount')],['Released',sum('payout')],['Protected',sum('protectedAmount')],['Disputed',sum('disputed')],['Refunded',sum('refund')],['Awaiting pickup',pending]]) {
+      const row = element('div',label);
+      row.append(element('b',money(value)));
+      panel.append(row);
+    }
+    controls.append(panel);
+  }
   if (room.proof) controls.append(image(room.proof));
   for (const payment of room.payments) controls.append(caseCard(room, payment, action));
+  protectionTimers(room);
 }
 const roomStages = { open: 'Cart open', locked: 'Awaiting merchant confirmation', placed: 'Order placed', expired: 'Room closed' };
 let inspectedRoom;
@@ -451,9 +688,26 @@ async function inspectRoom(api, id, live = false) {
     if (revision === inspectionRevision) panel.replaceChildren(element('p', error.message));
   }
 }
-let activeSignature;
+let activeSignature, issueSignature;
 export async function loadSupport(api, { live = false } = {}) {
-  const { cases, active } = await api(live ? '/api/support?activity=1' : '/api/support');
+  const { cases, active, issues = [] } = await api(live ? '/api/support?activity=1' : '/api/support');
+  const signature = JSON.stringify(issues);
+  if (signature !== issueSignature && !$('support-issues').contains(document.activeElement)) {
+    issueSignature = signature;
+    const cards = issues.sort((a,b)=>Number(b.issue.status==='Support review')-Number(a.issue.status==='Support review')).map(entry=>{
+      const panel = issuePanel(entry.issue,'Support',async (action,data)=>{
+        const result = await api('/api/support',{...data,action,room:entry.room,buyer:entry.buyer});
+        if (action !== 'issue-image') { document.activeElement.blur(); await loadSupport(api); }
+        return result;
+      });
+      panel.prepend(element('strong',entry.store+' · '+entry.name+' / '+entry.host));
+      const inspect = element('button','View order');
+      inspect.onclick = async()=>{ await inspectRoom(api,entry.room); $('admin-room-detail').scrollIntoView(); };
+      panel.append(inspect);
+      return panel;
+    });
+    $('support-issues').replaceChildren(...(cards.length ? cards : [element('p','No item reports.')]));
+  }
   const rooms = $('admin-rooms');
   const nextActive = JSON.stringify(active);
   if (nextActive !== activeSignature) {

@@ -111,7 +111,7 @@
     <div class="hero"><div class="bar"><h1 id="room-title"></h1><span id="timer"></span></div><p id="room-pickup"></p><p id="delivery-alert" role="status" hidden></p><details id="room-info"><summary id="host-name">Room details</summary><p id="room-type"></p><div id="room-trust"></div><div id="share" hidden><div class="row"><label for="invite">Invite link</label><input id="invite" readonly><button class="secondary" id="copy">Copy link</button></div><p id="share-note" hidden>For friends on the same Wi-Fi, open the network address printed by the server before copying your invite.</p></div></details></div>
     <form id="join" class="panel" hidden><h2>Join this room</h2><button>Join order</button></form>
     <div class="layout" id="room-body" hidden>
-      <div id="room-switch" class="row" role="group" aria-label="Room view"><button type="button" id="chat-switch" aria-pressed="true" aria-controls="chat-panel">Chat</button><button type="button" id="cart-switch" aria-pressed="false" aria-controls="cart-panel">Cart</button></div>
+      <div id="room-switch" class="row" role="group" aria-label="Room view"><button type="button" id="chat-switch" aria-pressed="true" aria-controls="chat-panel">Chat</button><button type="button" id="cart-switch" aria-pressed="false" aria-controls="cart-panel">Cart</button><button type="button" id="track-switch" aria-pressed="false" aria-controls="order-flow" hidden>Track order</button></div>
       <section class="panel" id="chat-panel"><h2>Room chat</h2><p id="members"></p><div id="messages" tabindex="0" role="log" aria-label="Room chat"></div>
         <form id="message-form" class="row"><input name="text" aria-label="Message" placeholder="Message the room" maxlength="500" required><button>Send</button></form>
       </section>
@@ -130,7 +130,7 @@
     <form class="panel row" id="support-form"><button>Refresh now</button><p id="support-live" role="status">Connecting…</p></form>
     <section class="panel support-section"><h2>Active rooms</h2><div id="admin-rooms"></div></section>
     <section id="admin-room-detail" class="panel support-section" hidden aria-label="Room details"></section>
-    <h2 class="support-section">Escalated reports</h2>
+    <h2>Item reports</h2><div id="support-issues"></div><h2 class="support-section">Other escalated reports</h2>
     <div id="cases"></div>
   </section>
   <p id="notice" role="status"></p>
