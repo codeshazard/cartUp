@@ -103,12 +103,16 @@ function issueForm(room,p,send) {
   const details = element('details');
   const lines = element('fieldset');
   lines.append(element('legend','Affected quantities'));
-  const claimed = new Set((p.issues || []).filter(c=>c.status !== 'Withdrawn').flatMap(c=>c.lines.map(l=>l.id)));
-  const options = room.items.filter(i=>i.status === 'Agreed' && i.buyer === p.buyer && !claimed.has(i.id));
-  const privateOnly = ended || !options.length || p.supportHold || p.adminAllocated;
+  const claimed = (p.issues || []).filter(c=>c.status !== 'Withdrawn').flatMap(c=>c.lines);
+  const options = room.items.filter(i=>i.status === 'Agreed' && i.buyer === p.buyer).map(i=>{
+    const previous = claimed.filter(l=>l.id===i.id);
+    return {...i,quantity:i.quantity-previous.reduce((n,l)=>n+l.quantity,0),
+      paise:i.paise-previous.reduce((n,l)=>n+l.amount,0)};
+  }).filter(i=>i.quantity>0 && i.paise>0);
+  const privateOnly = ended || !options.length || p.supportHold || p.adminAllocated || p.report;
   const total = element('strong');
   const selected = () => options.map((item,index)=>({id:item.id,quantity:Number(lines.querySelectorAll('input')[index].value)})).filter(l=>l.quantity);
-  for (const i of options) lines.append(input('qty',i.name+' · '+i.quantity+' ordered',{type:'number',min:0,max:i.quantity,value:0}));
+  for (const i of options) lines.append(input('qty',i.name+' · '+i.quantity+' available',{type:'number',min:0,max:i.quantity,value:0}));
   lines.oninput = () => {
     total.textContent = 'Affected amount · '+money(options.reduce((sum,i,index)=>sum+Math.round(i.paise*Number(lines.querySelectorAll('input')[index].value)/i.quantity),0));
   };
@@ -125,7 +129,7 @@ function issueForm(room,p,send) {
     const required = ['Damaged','Spoiled','Wrong item','Quality'].includes(value);
     photo.querySelector('input').required = required;
     const financial = value === 'Payment' || (!reason.hidden && reason.querySelector('select').value !== 'Behaviour');
-    const available = p.amount - (p.payout || 0) - (p.refund || 0) - (p.disputed || 0);
+    const available = p.report ? 0 : p.amount - (p.payout || 0) - (p.refund || 0) - (p.disputed || 0);
     help.textContent = direct ? 'Private to support. Evidence is optional. ' +
       (!financial ? 'No payment will be frozen.' : available > 0 ? money(available)+' will be held for admin review. Pickup confirmation will pause.' : 'No held funds available. Support can still investigate.') :
       'Enter affected quantities before protection ends. Shared with the host and support. '+(required?'A photo is required.':'A photo is optional.');
@@ -167,6 +171,10 @@ function issuePanel(c,role,send) {
       preview.replaceChildren(photo,link);
     }),preview);
   }
+  if (c.vendor?.credit) {
+    box.append(element('strong','Store credit ? '+money(c.vendor.credit)),
+      element('p','The credit stays in the host?s store account. Buyer refunds come from held funds.'));
+  }
   if (c.status === 'Resolved' && c.amount) box.append(element('strong','Buyer refund · '+money(c.refund)+(c.orderCase?' · Host payout · '+money(c.hostShare):'')));
   if (['Resolved','Withdrawn'].includes(c.status)) return box;
   const reviewing = c.status === 'Support review';
@@ -207,15 +215,33 @@ function issuePanel(c,role,send) {
     } else {
       const outcome = choice('outcome','Vendor response',['Full refund','Partial refund','Replacement','Store credit','Rejected']);
       const partial = amount();
+      const credit = input('credit','Store credit received (?)',{type:'number',min:'0.01',max:'99999.99',step:'0.01'});
+      const creditAction = choice('creditAction','How should this be handled?',[
+        'Keep credit and refund buyer','Ask support to review restrictions'
+      ]);
+      const creditInfo = element('p');
+      function previewCredit() {
+        const field = credit.querySelector('input');
+        const value = Math.min(remaining,Math.round(field.valueAsNumber*100));
+        creditInfo.textContent = creditAction.querySelector('select').selectedIndex ?
+          'Describe expiry dates or restrictions below. Funds stay held for support.' :
+          field.validity.valid ? 'You keep the credit. Slide after submitting to refund '+money(value)+' from held funds. Remaining dispute ? '+money(remaining-value) :
+          'Enter the credit shown on your vendor receipt. No money moves until you slide.';
+      }
+      credit.oninput = creditAction.onchange = previewCredit;
       outcome.onchange = () => {
+        const store = outcome.querySelector('select').value === 'Store credit';
+        credit.hidden = creditAction.hidden = creditInfo.hidden = !store;
+        credit.querySelector('input').disabled = creditAction.querySelector('select').disabled = !store;
+        previewCredit();
         partial.hidden = outcome.querySelector('select').value !== 'Partial refund';
         partial.querySelector('input').disabled = partial.hidden;
       };
       outcome.onchange();
       const proof = photoField('Vendor confirmation · required');
       proof.querySelector('input').required = true;
-      box.append(form('Send outcome to buyer',[outcome,partial,proof,note('Vendor response details')],async d=>
-        act('result',{outcome:d.outcome,refund:Math.round(Number(d.refund)*100),note:d.note,photo:await evidence(d.photo)})));
+      box.append(form('Send outcome to buyer',[outcome,partial,credit,creditAction,creditInfo,proof,note('Vendor response details')],async d=>
+        act('result',{outcome:d.outcome,credit:Math.round(Number(d.credit)*100),creditAction:creditAction.querySelector('select').selectedIndex?'review':'refund',refund:Math.round(Number(d.refund)*100),note:d.note,photo:await evidence(d.photo)})));
     }
   }
   const owed = c.vendor && c.vendor.refund > (c.refund || 0);
@@ -223,7 +249,7 @@ function issuePanel(c,role,send) {
     const slider = value => slideControl('Send a simulated refund of '+money(value),
       'Slide to refund · '+money(value),()=>act('refund',{refund:value}));
     if (owed) {
-      box.append(element('p','Vendor confirmed '+money(c.vendor.refund)+'. Slide to send it to the buyer.'),slider(c.vendor.refund));
+      box.append(element('p',c.vendor.credit ? 'Keep the vendor credit and refund '+money(c.vendor.refund)+' from the held payment.' : 'Vendor confirmed '+money(c.vendor.refund)+'. Slide to send it to the buyer.'),slider(c.vendor.refund));
     } else if (!c.vendor.refund) {
       const voluntary = element('details');
       const field = amount();
@@ -269,6 +295,10 @@ function caseCard(room, payment, action) {
     code.className = 'pickup-code';
     card.append(element('p', 'Check your items before sharing your pickup code.'), code);
   }
+  if (report) {
+    for (const c of payment.issues || []) card.append(issuePanel(c,room.me.host?'Host':'Buyer',send));
+    if (!room.me.host) card.append(issueForm(room,payment,send));
+  }
   if (!report) {
     if (payment.protectUntil && !payment.releasedAt && payment.protectedAmount > 0) {
       const protection = element('section');
@@ -312,7 +342,7 @@ function caseCard(room, payment, action) {
         });
         missing.classList.add('uncollected');
         missing.hidden = Date.now() < room.delivery.until;
-        if (!payment.issues?.some(c => c.status !== 'Withdrawn' && c.amount)) card.append(missing);
+        if (!payment.supportHold) card.append(missing);
       }
       if (payment.response) card.append(element('strong', payment.response));
       if (!room.me.host) {

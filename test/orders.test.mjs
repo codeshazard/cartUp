@@ -361,3 +361,74 @@ test('behaviour reports do not block collection and financial disputes survive e
   issueAction(room,p,'Support',{action:'issue-decide',issue:p.issues[1].id,version:1,refund:1500,note:'Verified'},2*hour);
   assert.deepEqual([p.payout,p.refund],[0,1500]);
 });
+
+test('withdrawal cannot release funds outside the support split before handoff',()=>{
+  const room=placed(),p=room.payments[0];
+  orderAction(room,buyer,claim,hour);
+  orderAction(room,buyer,{action:'issue-open',category:'Payment',note:'Wrong charge'},hour);
+  const decision={action:'issue-decide',issue:p.issues[1].id,version:1,refund:400,note:'Reviewed'};
+  issueAction(room,p,'Support',decision,hour);
+  orderAction(room,buyer,{action:'issue-withdraw',issue:p.issues[0].id,version:1},hour);
+  assert.deepEqual([p.payout,p.refund,p.status],[600,400,'Held']);
+  assert.equal(orderView(room,buyer).payments[0].disputed,500);
+  issueAction(room,p,'Support',{...decision,issue:p.issues[2].id,refund:500},hour);
+  assert.deepEqual([p.payout,p.refund],[600,900]);
+});
+
+test('uncollected and safety reports can coexist in either order',()=>{
+  for(const before of [true,false]){
+    const room=placed(),p=room.payments[0];
+    room.delivery={readyAt:hour-1,until:hour};
+    const safety={action:'issue-open',category:'Safety',note:'Private'};
+    if(before) orderAction(room,buyer,safety,hour);
+    orderAction(room,host,{action:'uncollected',buyer:'b'},hour);
+    if(!before) orderAction(room,buyer,safety,hour);
+    assert.ok(!JSON.stringify(orderView(room,host)).includes('Private'));
+    assert.equal(p.issues.find(c=>c.category==='Safety').amount,0);
+    assert.throws(()=>orderAction(room,buyer,safety,hour),/already open/);
+  }
+});
+
+test('two defects on separate units share the exact odd-paise line total',()=>{
+  const room=placed(),p=room.payments[0];
+  room.items[0].paise++;p.amount++;
+  orderAction(room,buyer,claim,hour);
+  orderAction(room,buyer,{...claim,category:'Quantity'},hour);
+  assert.deepEqual(p.issues.map(c=>c.amount),[501,500]);
+  assert.throws(()=>orderAction(room,buyer,{...claim,category:'Other'},hour),/quantities/);
+  assert.deepEqual(orderView(room,buyer).payments[0].remaining,[{id:'tea',quantity:1}]);
+});
+
+for (const [credit,route] of [[500,'refund'],[300,'refund'],[700,'refund'],[300,'review']]) {
+  test('store credit '+credit+' paise / '+route+' stays separate from held cash',()=>{
+    const room=collectTestOrder(), p=room.payments[0];
+    orderAction(room,buyer,claim,hour+minute);
+    const c=p.issues[0];
+    const send=(role,action,extra={})=>issueAction(room,p,role,{issue:c.id,version:c.history.length,action,...extra},hour+minute,photo=>photo==='receipt');
+    send('Host','issue-contact');
+    const result={outcome:'Store credit',credit,creditAction:route,note:'Vendor response',photo:'receipt'};
+    assert.throws(()=>send('Host','issue-result',{...result,credit:0}));
+    assert.throws(()=>send('Host','issue-result',{...result,photo:''}));
+    send('Host','issue-result',result);
+    assert.equal(c.vendor.credit,credit);
+    assert.equal(p.refund,0);
+    assert.throws(()=>send('Buyer','issue-accept'));
+    if(route==='review'){
+      assert.equal(c.status,'Support review');
+      assert.throws(()=>send('Host','issue-refund',{refund:300}));
+      send('Support','issue-decide',{refund:200,note:'Reviewed'});
+    } else {
+      const refund=Math.min(credit,500);
+      assert.throws(()=>send('Host','issue-refund',{refund:refund+1}));
+      send('Host','issue-refund',{refund});
+      assert.throws(()=>send('Host','issue-refund',{refund}));
+      if(refund<500){
+        assert.equal(orderView(room,buyer).payments[0].disputed,500-refund);
+        send('Buyer','issue-accept');
+      }
+    }
+    updateOrder(room,2*hour);
+    assert.equal(p.refund,route==='review'?200:Math.min(credit,500));
+    assert.equal(p.payout+p.refund,p.amount);
+  });
+}

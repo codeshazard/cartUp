@@ -1,4 +1,4 @@
-import { releasePayment, protectedBalance, advanceCases, collected, disputed, issueAction, pickupItems } from './issues.mjs';
+import { reserveRemainder, releasePayment, protectedBalance, advanceCases, collected, disputed, issueAction, pickupItems } from './issues.mjs';
 import { randomInt } from 'node:crypto';
 
 const hour = 3600000;
@@ -264,6 +264,8 @@ export function orderAction(room, member, data, now = Date.now()) {
       insist(host && room.delivery?.until <= now, 'Wait until the pickup window has ended.');
       const payment = participantPayment(room, member, data);
       insist(payment.status === 'Held' && !payment.handoffAt, 'This payment is already settled.');
+      insist(!payment.report, 'Already reported.');
+      if (payment.issues?.length) return reserveRemainder(payment,now,'Uncollected order');
       return orderAction(room, member, { action: 'report', buyer: payment.buyer, note: 'Order not collected by the pickup deadline.' }, now);
     }
     case 'report': {

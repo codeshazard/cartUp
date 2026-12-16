@@ -112,7 +112,7 @@ function caseImage(room, data, member) {
 }
 async function save(room) {
   const version = await db.saveRoom(room, room[storedBody]);
-  if (!version) fail(409, 'This room changed. Refresh and retry.');
+  if (!version) throw Object.assign(new Error('This room changed. Refresh and retry.'),{status:409,revisionConflict:true});
   room[storedBody] = version;
 }
 function memberView(room, token) {
@@ -355,6 +355,17 @@ async function api(req, url) {
   const match = url.pathname.match(/^\/api\/rooms\/([a-f\d-]{36})$/);
   if (!match) fail(404, 'Page not found.');
   const data = req.method === 'POST' ? await payload(req) : null;
+  // Retry only an unsaved message or case submission. Never replay a payment.
+  const retries = data?.action === 'message' ? 6 : data?.action === 'issue-open' ? 2 : 0;
+  for (let attempt=0;;attempt++) {
+    try { return await roomRequest(req,url,match,data,user,token); }
+    catch (error) {
+      if (!error.revisionConflict || attempt >= retries) throw error;
+      await new Promise(resolve=>setTimeout(resolve,5+Math.random()*20));
+    }
+  }
+}
+async function roomRequest(req,url,match,data,user,token) {
   const row = req.method === 'GET' && db.roomPreview
     ? await db.roomPreview(match[1], token)
     : await db.room(match[1]);
