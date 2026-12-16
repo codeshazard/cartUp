@@ -12,7 +12,7 @@ theme.onclick = () => {
 };
 
 const params = new URLSearchParams(location.search);
-$('back').hidden = !params.has('room') && !params.has('support');
+$('back').hidden = !params.has('room') && !params.has('support') && !params.has('profile');
 function mapMode(map) {
   select($('show-map'), map);
   select($('show-list'), !map);

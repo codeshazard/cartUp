@@ -25,7 +25,7 @@
     <g class="sun"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></g>
     <path class="moon" d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/>
   </svg>
-</button><div class="row" id="account-actions" hidden><a class="navigation-button" id="support-link" href="./?support=1" hidden>Support desk</a><button class="secondary" id="logout">Sign out</button></div></header>
+</button><div class="row" id="account-actions" hidden><a class="navigation-button" href="./?profile=1" id="profile-link">Profile</a></div></header>
 
 <main id="startup"><section class="hero">
   <p role="status">Loading CartUp…</p>
@@ -52,16 +52,22 @@
 </section>
 </main>
 <main id="application" hidden>
+  <section id="profile" hidden>
+    <div class="hero">
+      <h1 id="profile-name"></h1>
+      <div class="row"><a class="navigation-button" id="support-link" href="./?support=1" hidden>Support desk</a><button class="secondary" id="logout">Sign out</button></div>
+    </div>
+    <section id="my-orders">
+      <h2>My orders</h2>
+      <div id="active-orders"></div>
+      <details id="past-orders" hidden><summary>Order history</summary><div id="history-list"></div></details>
+      <p id="orders-error" role="status">Loading orders…</p>
+    </section>
+  </section>
   <section id="discovery">
     <div class="hero">
       <form id="area-form"><label for="area">Your area</label><div class="row"><input id="area" name="area" placeholder="e.g. Maple Residency" maxlength="60" required><button>Show nearby</button><button type="button" class="secondary" id="locate">Use my location</button></div></form>
     </div>
-    <section id="my-orders" hidden>
-      <h2>My orders</h2>
-      <div id="active-orders"></div>
-      <details id="past-orders"><summary>Order history</summary><div id="history-list"></div></details>
-      <p id="orders-error" role="status"></p>
-    </section>
     <section id="nearby" hidden>
       <div class="tabs actions"><button id="start">＋ Start an order</button><button id="request">Ask for a host</button></div>
 <div class="bar"><h2>Nearby orders</h2><span id="count"></span></div><span id="area-name" hidden></span>

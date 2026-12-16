@@ -119,8 +119,7 @@ function onSubmit(form, handler, notice = $('notice')) {
 let ordersSnapshot;
 async function loadOrders() {
   const { orders } = await api('/api/my-orders');
-  $('orders-error').textContent = '';
-  $('my-orders').hidden = !orders.length;
+  $('orders-error').textContent = orders.length ? '' : 'Orders you host or join will appear here.';
   const snapshot = JSON.stringify(orders);
   if (ordersSnapshot === snapshot) return;
   ordersSnapshot = snapshot;
@@ -667,7 +666,7 @@ $('logout').addEventListener('click', async () => {
   try { await api('/api/logout', {}); }
   catch (error) { feedback(error.message); return; }
   localStorage.removeItem('commoncart-session');
-  location.reload();
+  location.replace('./');
 });
 let account;
 try { if (localStorage.getItem('commoncart-session')) account = (await api('/api/session')).user; }
@@ -706,7 +705,15 @@ checkIn();
 setInterval(checkIn, 60000);
 window.addEventListener('pageshow', event => { if (event.persisted) checkIn(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkIn(); });
-if (new URLSearchParams(location.search).has('support')) {
+if (!roomId && new URLSearchParams(location.search).has('profile')) {
+  $('discovery').hidden = true;
+  $('account-actions').hidden = true;
+  $('profile-name').textContent = account.name;
+  $('profile').hidden = false;
+  poll(loadOrders, () => {
+    $('orders-error').textContent = 'Could not refresh orders. Retrying…';
+  }, true, 30000);
+} else if (new URLSearchParams(location.search).has('support')) {
   $('discovery').hidden = true;
   if (!account.isAdmin) {
     feedback('The Support Desk is available to the admin account only.');
@@ -758,10 +765,6 @@ if (new URLSearchParams(location.search).has('support')) {
   setInterval(loadTrust, 30000);
   setInterval(() => updateClock(room), 1000);
 } else {
-  poll(loadOrders, () => {
-    $('my-orders').hidden = false;
-    $('orders-error').textContent = 'Could not refresh orders. Retrying…';
-  }, true, 30000);
   poll(async () => {
     if (area && !$('nearby').hidden) await nearby();
   }, () => updateNearbyStatus('Connection interrupted. Retrying…'));
