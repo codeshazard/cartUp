@@ -1,7 +1,8 @@
 import { randomInt } from 'node:crypto';
 
 const hour = 3600000;
-export const placementDeadline = room => room.created + 30 * 60 * 1000;
+export const placementWindow = 30 * 60 * 1000;
+export const placementDeadline = room => room.created + placementWindow;
 export const roomClosed = room => room.stage === 'expired' || (room.stage === 'placed' &&
   Boolean(room.payments?.length) && room.payments.every(payment => payment.status !== 'Held'));
 export function validProofImage(value) {

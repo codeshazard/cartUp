@@ -25,11 +25,16 @@ function form(label, fields, send) {
   node.append(...fields, button, message);
   node.addEventListener('submit', async event => {
     event.preventDefault();
+    if (button.disabled) return;
     button.disabled = true;
+    button.textContent = 'Working…';
     message.textContent = '';
     try { await send(Object.fromEntries(new FormData(node))); }
     catch (error) { message.textContent = error.message; }
-    finally { button.disabled = false; }
+    finally {
+      button.disabled = false;
+      button.textContent = label;
+    }
   });
   return node;
 }

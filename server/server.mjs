@@ -1,21 +1,15 @@
-import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import express from 'express';
+import { fileURLToPath } from 'node:url';
 import { randomUUID, randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { connectDatabase } from './storage/database.mjs';
 import { networkInterfaces } from 'node:os';
-import { checkoutAmount, decide, mayEditCart, orderAction, orderView, placementDeadline, roomClosed, supportCases, updateOrder, validProofImage } from './orders/order.mjs';
+import { checkoutAmount, decide, mayEditCart, orderAction, orderView, placementDeadline, placementWindow, roomClosed, supportCases, updateOrder, validProofImage } from './orders/order.mjs';
 import { createRazorpayTest } from './payments/razorpay.mjs';
 const razorpay = createRazorpayTest(process.env.RAZORPAY_KEY_ID, process.env.RAZORPAY_KEY_SECRET);
 const checkoutInFlight = new Set();
 
 const db = await connectDatabase();
-const staticFiles = process.env.VERCEL ? new Map() : new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
-  ['/scripts/app.js', ['scripts/app.js', 'text/javascript; charset=utf-8']],
-  ['/scripts/checkout.js', ['scripts/checkout.js', 'text/javascript; charset=utf-8']],
-  ['/styles/style.css', ['styles/style.css', 'text/css; charset=utf-8']]
-].map(([path, [file, type]]) => [path, { type, body: readFileSync(new URL('../public/' + file, import.meta.url)) }]));
 const stores = ['Instamart', 'Blinkit', 'Zepto', 'Other'];
 const day = 86400000;
 const requestPresenceWindow = 5 * 60 * 1000;
@@ -173,7 +167,7 @@ async function api(req, url) {
   if (['/api/register', '/api/login'].includes(url.pathname) && req.method === 'POST') {
     const now = Date.now();
     for (const [key, attempt] of loginAttempts) if (attempt.until <= now) loginAttempts.delete(key);
-    const ip = req.socket.remoteAddress;
+    const ip = process.env.VERCEL ? req.get('x-vercel-forwarded-for') || req.ip : req.ip;
     const attempt = loginAttempts.get(ip) || { count: 0, until: now + 60000 };
     if (++attempt.count > 20) fail(429, 'Too many attempts. Try again in a minute.');
     loginAttempts.set(ip, attempt);
@@ -198,7 +192,7 @@ async function api(req, url) {
     }
     const token = randomBytes(32).toString('hex');
     await db.addSession(digest(token), account.id, now + 7 * day, now);
-    return { user: { id: account.id, name: account.name }, token };
+    return { user: { id: account.id, name: account.name, isAdmin: account.isAdmin ? 1 : 0 }, token };
   }
   if (!user) fail(401, 'Sign in to continue.');
   const token = String(req.headers.authorization || '').replace(/^Bearer /, '');
@@ -243,11 +237,17 @@ async function api(req, url) {
     const area = required(url.searchParams.get('area'), 60, 'Area');
     const point = url.searchParams.has('lat') && url.searchParams.has('lon')
       ? location({ area, point: { lat: Number(url.searchParams.get('lat')), lon: Number(url.searchParams.get('lon')) } }).point : null;
-    const read = async table => (await (table === 'rooms' ? db.rooms(500) : db.requests()))
-      .map(row => decodeRoom(row)).filter(entry => entry.created > Date.now() - day && nearby(entry, area, point));
-    return { rooms: (await read('rooms')).filter(room => room.listed && roomAcceptsBuyers(room)).map(publicRoom),
-        requests: (await read('requests')).filter(entry => entry.owner && entry.lastSeen > Date.now() - requestPresenceWindow)
-          .map(({ owner, ...entry }) => ({ ...entry, mine: owner === user.id })) };
+    const now = Date.now();
+    const [rooms, requests] = await Promise.all([
+      db.nearbyRooms(now, placementWindow),
+      db.nearbyRequests(now - day, now - requestPresenceWindow)
+    ]);
+    const inArea = rows => rows.map(decodeRoom).filter(entry => nearby(entry, area, point));
+    return {
+      rooms: inArea(rooms).filter(room => roomAcceptsBuyers(room, now)).slice(0, 500).map(publicRoom),
+      requests: inArea(requests).filter(entry => entry.owner).slice(0, 500)
+        .map(({ owner, ...entry }) => ({ ...entry, mine: owner === user.id }))
+    };
   }
   if (url.pathname === '/api/rooms' && req.method === 'POST') {
     const data = await payload(req);
@@ -411,56 +411,38 @@ function apiUrl(input) {
   return url;
 }
 
-function homeRedirect(url, method) {
-  return (method === 'GET' || method === 'HEAD') && url.pathname === '/' ? '/index.html' + url.search : null;
-}
+export const app = express();
+app.disable('x-powered-by');
 
-const server = createServer(async (req, res) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  const gatewayPolicy = razorpay ? "; script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://api.razorpay.com https://checkout.razorpay.com" : '';
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" + gatewayPolicy);
-  const url = apiUrl(req.url);
-  const file = staticFiles.get(url.pathname);
-  if (file && req.method === 'GET') {
-    res.setHeader('Content-Type', file.type);
-    return res.end(file.body);
-  }
-  const destination = homeRedirect(url, req.method);
-  if (destination) {
-    res.writeHead(302, { Location: destination, 'Cache-Control': 'no-store' });
-    return res.end();
-  }
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  try { res.end(JSON.stringify(await api(req, url))); }
-  catch (error) {
-    res.statusCode = error.status || 500;
-    if (!error.status) console.error(error);
-    res.end(JSON.stringify({ error: error.status ? error.message : 'Something went wrong on the server.' }));
-  }
+const gatewayPolicy = razorpay ? "; script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://api.razorpay.com https://checkout.razorpay.com" : '';
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" + gatewayPolicy);
+  next();
 });
-export async function handleWeb(request) {
-  const url = apiUrl(request.url);
-  const destination = homeRedirect(url, request.method);
-  if (destination) return new Response(null, { status: 302, headers: { Location: destination, 'Cache-Control': 'no-store' } });
-  const req = {
-    method: request.method,
-    headers: Object.fromEntries(request.headers),
-    socket: { remoteAddress: request.headers.get('x-vercel-forwarded-for') || 'vercel' },
-    async *[Symbol.asyncIterator]() { if (request.body) yield* request.body; }
-  };
-  const headers = { 'Cache-Control': 'no-store' };
-  try { return Response.json(await api(req, url), { headers }); }
-  catch (error) {
-    if (!error.status) console.error(error);
-    return Response.json({ error: error.status ? error.message : 'Something went wrong on the server.' },
-      { headers, status: error.status || 500 });
-  }
+
+app.use('/api', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(await api(req, apiUrl(req.originalUrl)));
+});
+if (!process.env.VERCEL) {
+  app.use(express.static(fileURLToPath(new URL('../frontend/dist/', import.meta.url)), {
+    setHeaders(res, path) {
+      if (path.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+    }
+  }));
 }
+app.use((req, res) => res.status(404).json({ error: 'Page not found.' }));
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (!error.status) console.error(error);
+  res.status(error.status || 500).json({ error: error.status ? error.message : 'Something went wrong on the server.' });
+});
+
 export function startServer() {
   const shareOnNetwork = process.argv.includes('--lan');
-  server.listen(Number(process.env.PORT || 3080), process.env.HOST || (shareOnNetwork ? '0.0.0.0' : '127.0.0.1'), () => {
+  const server = app.listen(Number(process.env.PORT || 3080), process.env.HOST || (shareOnNetwork ? '0.0.0.0' : '127.0.0.1'), () => {
   const port = server.address().port;
   console.log('Open on this PC: http://127.0.0.1:' + port + '/');
   if (shareOnNetwork && server.address().address === '0.0.0.0') {

@@ -1,3 +1,5 @@
+import { api } from './api.js';
+import { setMessages } from './messages.jsx';
 import { renderCheckout, updateClock, loadSupport, proofData } from './checkout.js';
 const $ = id => document.getElementById(id);
 const dataOf = form => Object.fromEntries(new FormData(form));
@@ -70,30 +72,28 @@ function el(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
-async function api(path, data, token, signal) {
-  const headers = {};
-  const session = localStorage.getItem('commoncart-session');
-  if (session) headers['X-CommonCart-Session'] = session;
-  if (data) headers['Content-Type'] = 'application/json';
-  if (token) headers.Authorization = 'Bearer ' + token;
-  const target = new URL(path, location.origin);
-  target.searchParams.set('route', target.pathname.slice('/api/'.length));
-  target.pathname = '/api/gateway';
-  const response = await fetch(target, { method: data ? 'POST' : 'GET', headers, body: data ? JSON.stringify(data) : undefined, signal });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'The request failed.');
-  return result;
-}
 function feedback(message = '') { $('notice').textContent = message; }
 function onSubmit(form, handler, notice = $('notice')) {
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    if (form.getAttribute('aria-busy') === 'true') return;
     const button = event.submitter;
-    if (button) button.disabled = true;
+    const label = button?.textContent;
+    form.setAttribute('aria-busy', 'true');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Working…';
+    }
     notice.textContent = '';
     try { await handler(dataOf(form), form); }
     catch (error) { notice.textContent = error.message; }
-    finally { if (button) button.disabled = false; }
+    finally {
+      form.removeAttribute('aria-busy');
+      if (button) {
+        button.disabled = false;
+        button.textContent = label;
+      }
+    }
   });
 }
 async function nearby() {
@@ -230,12 +230,7 @@ function showRoom(next) {
   const messages = JSON.stringify(room.messages);
   if (messages !== shownMessages) {
     shownMessages = messages;
-    const log = $('messages');
-    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
-    const previousScroll = log.scrollTop;
-    log.replaceChildren(...room.messages.map(message => el('p', message.name + ' · ' + message.text, 'entry')));
-    if (!room.messages.length) log.append(el('p', 'No messages yet.'));
-    log.scrollTop = atEnd ? log.scrollHeight : previousScroll;
+    setMessages(room.messages);
   }
   const items = JSON.stringify([room.items, room.stage, room.checkoutPending, room.payments.map(payment => payment.buyer)]);
   if (items === shownItems) return;
@@ -373,40 +368,7 @@ $('copy').addEventListener('click', async () => {
   catch { $('invite').select(); feedback('Copy the selected invite link.'); }
 });
 
-$('startup').hidden = true;
-let registering = false;
-$('auth-switch').addEventListener('click', () => {
-  registering = !registering;
-  $('auth-title').textContent = $('auth-submit').textContent = registering ? 'Create account' : 'Sign in';
-  $('auth-switch').textContent = registering ? 'Back to sign in' : 'Create an account';
-  $('auth-name').hidden = !registering;
-  $('auth-identifier').textContent = registering ? 'Email' : 'Email or username';
-  $('auth-form').elements.email.type = registering ? 'email' : 'text';
-  $('auth-form').elements.name.required = registering;
-  $('auth-form').elements.password.autocomplete = registering ? 'new-password' : 'current-password';
-  $('auth-error').textContent = '';
-});
-onSubmit($('auth-form'), async data => {
-  const result = await api(registering ? '/api/register' : '/api/login', data);
-  localStorage.setItem('commoncart-session', result.token);
-  location.reload();
-}, $('auth-error'));
-$('logout').addEventListener('click', async () => {
-  try { await api('/api/logout', {}); }
-  catch (error) { feedback(error.message); return; }
-  localStorage.removeItem('commoncart-session');
-  location.reload();
-});
-let account;
-try { account = (await api('/api/session')).user; }
-catch (error) { $('auth-error').textContent = error.message; }
-const signedIn = Boolean(account);
-$('authentication').hidden = signedIn;
-$('account-actions').hidden = !signedIn;
-$('support-link').hidden = !account?.isAdmin;
-$('application').hidden = !signedIn;
-if (signedIn) startApplication();
-function startApplication() {
+export function startApplication(account) {
 function checkIn() {
   api('/api/requests/presence', {}, undefined, AbortSignal.timeout(10000)).catch(() => {});
 }
@@ -480,7 +442,8 @@ if (new URLSearchParams(location.search).has('support')) {
 } else {
   let updatingNearby = false;
   async function monitorNearby() {
-    if (updatingNearby || document.hidden || !area || $('nearby').hidden) return;
+    if (updatingNearby || document.hidden || !area || $('nearby').hidden ||
+        $('editor').open || $('area-form').getAttribute('aria-busy') === 'true') return;
     updatingNearby = true;
     try { await nearby(); }
     catch { updateNearbyStatus('Connection interrupted. Retrying…'); }

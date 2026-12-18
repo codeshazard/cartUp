@@ -9,3 +9,5 @@ node_modules/
 *.pem
 *.key
 start-atlas.ps1
+
+frontend/dist/

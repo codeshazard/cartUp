@@ -18,7 +18,7 @@ The room closes when all transactions settle or when the placement or proof dead
 
 ## Run locally
 
-Requires Node.js 24.x and npm. A fresh local setup uses SQLite.
+Requires Node.js 24.x and npm. A fresh local setup uses SQLite. The frontend uses React and Vite, and the backend uses Express.
 
 ```sh
 git clone https://github.com/codeshazard/cartUp.git
@@ -27,7 +27,7 @@ npm ci
 npm start
 ```
 
-Open [http://localhost:3080](http://localhost:3080/). To test both roles, sign in with two accounts in separate browser profiles or use a private window for the second account. Account registration currently does not verify email ownership.
+npm start builds the React frontend and starts Express. Open [http://localhost:3080](http://localhost:3080/). To test both roles, sign in with two accounts in separate browser profiles or use a private window for the second account. Account registration currently does not verify email ownership.
 
 ## Configuration
 
@@ -44,14 +44,25 @@ For SQLite, run `node server.mjs --setup-admin` and provide an 8–128 character
 
 ## Deploy on Vercel
 
-Import the GitHub repository and use the repository root as the project’s Root Directory. The checked-in `vercel.json` sets `public` as the output directory, and `api/gateway.mjs` handles backend requests. Set `MONGODB_URI` as a server-side environment variable and make sure Atlas allows connections from the deployment. Keep database credentials and admin passwords out of Git.
+Import the GitHub repository and use the repository root as the project’s Root Directory. The checked-in `vercel.json` runs the Vite build and publishes `frontend/dist`. API requests route to the Express app through `api/gateway.mjs`. Set `MONGODB_URI` as a server-side environment variable and make sure Atlas allows connections from the deployment. Keep database credentials and admin passwords out of Git.
 
 ## Project layout
 
 | Path | Purpose |
 | --- | --- |
-| `public/` | HTML, CSS, and browser JavaScript for discovery, rooms, checkout, and support. |
+| `frontend/src/components/` | React views for authentication, discovery, rooms, and support. |
+| `frontend/src/features/` | API client and behavior for chat, discovery, rooms, checkout, and support. |
+| `frontend/src/styles/` | Site styling. |
+| `server/server.mjs` | Express app, API handling, and local static serving. |
 | `server/orders/` | Order states, proof, handoff, and report handling. |
 | `server/storage/` | SQLite and MongoDB storage. |
 | `server/payments/` | Optional Razorpay Test Mode integration. |
 | `server.mjs`, `api/gateway.mjs` | Local and Vercel entry points. |
+
+## API and database behavior
+
+The browser calls same-origin endpoints under /api. The existing gateway URL still works for older clients. Room updates support version-based polling, and mutations retain revision checks to prevent concurrent writes from overwriting each other.
+
+MongoDB session validation reads the session and its account in one database operation. Discovery reads upcoming open rooms and recently active requests in parallel, and MongoDB leaves cart and chat payloads out of nearby room results. The presence update uses an index on request owner and last-seen time.
+
+Use npm run dev for Vite hot reload while the Express server listens on port 3080 in another terminal. The Vite dev server proxies API calls to Express.
