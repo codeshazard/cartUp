@@ -16,6 +16,7 @@ export default function Application() {
     </section>
   </section>
   <section id="discovery">
+    <section className="panel" id="hosting-now" hidden={true}><h2>Your open orders</h2><div id="hosting-list"></div></section>
     <div className="hero">
       <form id="area-form"><label htmlFor="area">Your area</label><div className="row"><input id="area" name="area" placeholder="e.g. Maple Residency" maxLength="60" required={true} /><button>Show nearby</button><button type="button" className="secondary" id="locate">Use my location</button></div></form>
     </div>
@@ -27,7 +28,7 @@ export default function Application() {
     </section>
   </section>
   <section id="room" hidden={true}>
-    <div className="hero"><div className="bar"><h1 id="room-title"></h1><span id="timer"></span></div><p id="room-pickup"></p><p id="delivery-alert" role="status" hidden={true}></p><details id="room-info"><summary id="host-name">Room details</summary><p id="room-type"></p><div id="room-trust"></div><div id="share" hidden={true}><div className="row"><label htmlFor="invite">Invite link</label><input id="invite" readOnly={true} /><button className="secondary" id="copy">Copy link</button></div><p id="share-note" hidden={true}>For friends on the same Wi-Fi, open the network address printed by the server before copying your invite.</p></div></details></div>
+    <div className="hero"><div className="bar"><h1 id="room-title"></h1><span id="timer"></span></div><p id="room-role"></p><p id="room-pickup"></p><p id="delivery-alert" role="status" hidden={true}></p><details id="room-info"><summary id="host-name">Room details</summary><p id="room-type"></p><div id="room-trust"></div><div id="share" hidden={true}><div className="row"><label htmlFor="invite">Invite link</label><input id="invite" readOnly={true} /><button className="secondary" id="copy">Copy link</button></div><p id="share-note" hidden={true}>For friends on the same Wi-Fi, open the network address printed by the server before copying your invite.</p></div></details></div>
     <form id="join" className="panel" hidden={true}><h2>Join this room</h2><button>Join order</button></form>
     <div className="layout" id="room-body" hidden={true}>
       <div id="room-switch" className="row" role="group" aria-label="Room view"><button type="button" id="chat-switch" aria-pressed="true" aria-controls="chat-panel">Chat</button><button type="button" id="cart-switch" aria-pressed="false" aria-controls="cart-panel">Cart</button><button type="button" id="track-switch" aria-pressed="false" aria-controls="order-flow" hidden={true}>Track order</button></div>

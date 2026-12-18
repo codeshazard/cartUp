@@ -4,8 +4,8 @@ import { renderCheckout, updateClock, loadSupport, proofData } from './checkout.
 import { shoppingGroups } from './progress.js';
 const $ = id => document.getElementById(id);
 const dataOf = form => Object.fromEntries(new FormData(form));
-const roomId = new URLSearchParams(location.search).get('room');
-const roomPath = '/api/rooms/' + encodeURIComponent(roomId);
+let roomId = new URLSearchParams(location.search).get('room');
+let roomPath = '/api/rooms/' + encodeURIComponent(roomId);
 const tokenKey = id => 'commoncart-room-' + id;
 const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
 let area = '';
@@ -91,7 +91,7 @@ function el(tag, text, className) {
 }
 async function api(path, data, token, signal) {
   const headers = {};
-  const session = localStorage.getItem('commoncart-session');
+  const session = sessionStorage.getItem('commoncart-session');
   if (session) headers['X-CommonCart-Session'] = session;
   if (data) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = 'Bearer ' + token;
@@ -122,6 +122,7 @@ let ordersSnapshot;
 async function loadOrders() {
   const { orders } = await api('/api/my-orders');
   $('orders-error').textContent = orders.length ? '' : 'Orders you host or join will appear here.';
+  if (roomId) return;
   const snapshot = JSON.stringify(orders);
   if (ordersSnapshot === snapshot) return;
   ordersSnapshot = snapshot;
@@ -481,7 +482,7 @@ function showRoom(next) {
       }
     }
     cost.append(stepper, el('strong', item.paise === undefined ? '—' : price(item.paise)));
-    const thumb = $('cart-thumb')?.content.firstElementChild.cloneNode(true);
+    const thumb = $('cart-thumb')?.firstElementChild?.cloneNode(true);
     if (thumb) heading.append(thumb);
     heading.append(info, cost);
     card.append(heading);
@@ -606,14 +607,25 @@ onSubmit($('listing-form'), async data => {
     if (crypto.randomUUID) request.requestId = crypto.randomUUID();
     const result = (request.requestId && await discoveryLive?.createRoom(request)) || await api('/api/rooms', request);
     localStorage.setItem(tokenKey(result.room.id), result.token);
-    location.assign(location.pathname + '?room=' + result.room.id);
+    $('editor').close();
+    roomId = result.room.id;
+    roomPath = '/api/rooms/' + encodeURIComponent(roomId);
+    history.pushState(null, '', location.pathname + '?room=' + roomId);
+    window.addEventListener('popstate', () => location.reload(), { once: true });
+    discoveryLive?.close();
+    openRoom(result.room);
   } else {
     await api('/api/requests', { area, point, store: data.store });
     $('editor').close();
     await nearby();
   }
 }, $('editor-notice'));
-onSubmit($('join'), data => action({ ...data, action: 'join' }));
+onSubmit($('join'), async () => {
+  const button = $('join').querySelector('button');
+  button.textContent = 'Joining…';
+  try { await action({ action: 'join' }); }
+  finally { button.textContent = 'Join order'; }
+});
 $('room-switch').setAttribute('aria-live', 'polite');
 for (const view of ['chat', 'cart', 'track']) {
   $(view + '-switch').addEventListener('click', () => {
@@ -657,17 +669,17 @@ $('login').onclick = () => setAuthMode(false);
 setAuthMode(!location.search);
 onSubmit($('auth-form'), async data => {
   const result = await api(registering ? '/api/register' : '/api/login', data);
-  localStorage.setItem('commoncart-session', result.token);
+  sessionStorage.setItem('commoncart-session', result.token);
   location.reload();
 }, $('auth-error'));
 $('logout').addEventListener('click', async () => {
   try { await api('/api/logout', {}); }
   catch (error) { feedback(error.message); return; }
-  localStorage.removeItem('commoncart-session');
+  sessionStorage.removeItem('commoncart-session');
   location.replace('./');
 });
 let account;
-try { if (localStorage.getItem('commoncart-session')) account = (await api('/api/session')).user; }
+try { if (sessionStorage.getItem('commoncart-session')) account = (await api('/api/session')).user; }
 catch (error) { $('auth-error').textContent = error.message; }
 const signedIn = Boolean(account);
 $('authentication').hidden = signedIn;
@@ -733,8 +745,33 @@ if (!roomId && new URLSearchParams(location.search).has('profile')) {
     $('support-live').textContent = 'Room activity updates automatically';
   }, () => { $('support-live').textContent = 'Live updates interrupted. Retrying…'; });
 } else if (roomId) {
+  openRoom();
+} else {
+  const refresh = poll(async () => {
+    if (!roomId && area && !$('nearby').hidden && !$('editor').open) await nearby();
+  }, () => updateNearbyStatus('Connection interrupted. Retrying…'), false, () => discoveryLive?.isReady() ? 10000 : 2500);
+  discoveryLive = subscribeLive(undefined, refresh);
+  poll(async () => {
+    if (roomId || $('editor').open) return;
+    const { orders } = await api('/api/my-orders');
+    if (roomId) return;
+    const ownOrders = orders.filter(order => order.hosting && !order.closed && order.stage !== 'expired');
+    $('hosting-now').hidden = !ownOrders.length;
+    $('hosting-list').replaceChildren(...ownOrders.map(order => {
+      const card = el('article', '', 'entry');
+      const link = el('a', 'Manage order');
+      link.href = location.pathname + '?room=' + order.id;
+      card.append(el('h3', order.store), el('p', order.pickup), link);
+      return card;
+    }));
+  }, error => feedback(error.message), true, 10000);
+}
+}
+
+function openRoom(initialRoom) {
   $('discovery').hidden = true;
   $('room').hidden = false;
+  if (initialRoom) showRoom(initialRoom);
   if (sessionStorage.getItem('cartup-panel-' + roomId) === 'cart') $('cart-switch').click();
   let loadingTrust = false;
   async function loadTrust() {
@@ -765,7 +802,6 @@ if (!roomId && new URLSearchParams(location.search).has('profile')) {
       const changed = !room || room.stage !== result.room.stage;
       showRoom(result.room);
       roomVersion = result.version;
-      if (room.me && !roomLive) roomLive = subscribeLive(roomId, refresh);
       if (changed) loadTrust();
     }
   }, error => feedback(room ? interrupted : error.message), true, () => {
@@ -773,13 +809,12 @@ if (!roomId && new URLSearchParams(location.search).has('profile')) {
     if (!roomLive?.isReady()) return 2500;
     return deadline ? Math.max(1000, Math.min(10000, deadline - Date.now())) : 10000;
   });
+  function connectRoom() {
+    if (room?.me && !roomLive) roomLive = subscribeLive(roomId, refresh);
+  }
+  document.addEventListener('roomview', connectRoom);
+  connectRoom();
   $('room-info').addEventListener('toggle', loadTrust);
   setInterval(loadTrust, 30000);
   setInterval(() => updateClock(room), 1000);
-} else {
-  const refresh = poll(async () => {
-    if (area && !$('nearby').hidden && !$('editor').open) await nearby();
-  }, () => updateNearbyStatus('Connection interrupted. Retrying…'), false, () => discoveryLive?.isReady() ? 10000 : 2500);
-  discoveryLive = subscribeLive(undefined, refresh);
-}
 }

@@ -7,7 +7,7 @@ export function subscribeLive(room, refresh) {
   let pending;
 
   function connect() {
-    const session = localStorage.getItem('commoncart-session');
+    const session = sessionStorage.getItem('commoncart-session');
     if (stopped || !session) return;
     const url = new URL('/api/live', location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -39,13 +39,14 @@ export function subscribeLive(room, refresh) {
   }
 
   connect();
-  window.addEventListener('pagehide', event => {
-    if (event.persisted) return;
+  function close() {
     stopped = true;
     clearTimeout(retry);
     socket?.close();
-  }, { once: true });
+  }
+  window.addEventListener('pagehide', event => { if (!event.persisted) close(); });
   return {
+    close,
     isReady: () => ready,
     createRoom(data) {
       if (!ready || socket?.readyState !== WebSocket.OPEN || pending) return Promise.resolve(null);

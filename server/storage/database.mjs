@@ -222,6 +222,13 @@ async function connectMongo() {
     dueRooms: now => rooms.find({ 'body.payments': { $elemMatch: {
       protectUntil: { $lte: now }, releasedAt: { $exists: false }
     } } }).limit(50).toArray(),
+    async addRoomMember(id, revision, member) {
+      const result = await rooms.updateOne({ _id: id, revision }, {
+        $push: { 'body.members': member },
+        $set: { revision: randomUUID() }
+      });
+      return Boolean(result.matchedCount);
+    },
     async saveRoom(room, previous) {
       const revision = randomUUID();
       if (Buffer.byteLength(JSON.stringify(room)) > 3500000) {

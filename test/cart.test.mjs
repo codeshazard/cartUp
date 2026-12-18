@@ -41,9 +41,10 @@ const listing = () => ({ area: 'Central', pickup: 'Gate', store: 'Blinkit', list
 test('manual area search excludes orders near the previous device location', async () => {
   const host = await register('Local');
   const { room } = await request('rooms', host, { ...listing(), area: 'North', point: { lat: 20, lon: 75 } });
-  const gps = await request('nearby?area=Current%20area&lat=20&lon=75', host);
+  const visitor = await register('NearbyVisitor');
+  const gps = await request('nearby?area=Current%20area&lat=20&lon=75', visitor);
   assert.ok(gps.rooms.some(entry => entry.id === room.id));
-  const typed = await request('nearby?area=South', host);
+  const typed = await request('nearby?area=South', visitor);
   assert.ok(!typed.rooms.some(entry => entry.id === room.id));
 });
 
@@ -53,7 +54,10 @@ test('pickup window validation and discovery use the same listing', async () => 
   await request('rooms', host, { ...data, pickupStarts: data.pickupEnds }, 400);
   await request('rooms', host, { ...data, pickupEnds: Date.now() + 90000000 }, 400);
   const { room } = await request('rooms', host, data);
-  const { rooms } = await request('nearby?area=Central', host);
+  const buyer = await register('WindowBuyer');
+  const { rooms } = await request('nearby?area=Central', buyer);
+  assert.ok(!(await request('nearby?area=Central', host)).rooms.some(entry => entry.id === room.id));
+  assert.ok((await request('my-orders', host)).orders.some(entry => entry.id === room.id && entry.hosting));
   assert.equal(rooms.find(entry => entry.id === room.id).time, room.time);
   assert.match(room.time, /IST$/);
 });
@@ -152,4 +156,14 @@ test('legacy frontend paths redirect to the main room with the invitation intact
     assert.equal(response.status, 302);
     assert.equal(response.headers.get('location'), '/?room=abc');
   }
+});
+
+test('only the account that posted a request can withdraw it', async () => {
+  const owner = await register('Star');
+  const other = await register('Miks');
+  const { id } = await request('requests', owner, { area: 'Central', store: 'Blinkit' });
+  const nearby = await request('nearby?area=Central', other);
+  assert.equal(nearby.requests.find(entry => entry.id === id).mine, false);
+  await request('requests/withdraw', other, { id }, 404);
+  await request('requests/withdraw', owner, { id });
 });

@@ -13,7 +13,7 @@ export default function ListingDialog() {
   <p id="editor-notice" role="status"></p>
   <div className="row"><button type="button" className="secondary" id="cancel">Cancel</button><button id="publish">Create room</button></div>
 </form></dialog>
-<template id="cart-thumb">
+<div id="cart-thumb" hidden={true}>
   <span className="cart-thumb" aria-hidden="true">
     <svg viewBox="0 0 56 56" fill="none" stroke="#24123b" strokeWidth="2.3" strokeLinejoin="round">
       <path fill="#d2fb50" d="M17 29Q2 7 18 13Q20 1 26 12L30 29Z" />
@@ -24,6 +24,6 @@ export default function ListingDialog() {
       <path d="M21 29a7 7 0 0 0 14 0" strokeLinecap="round" />
     </svg>
   </span>
-</template>
+</div>
   </>);
 }

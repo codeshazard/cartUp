@@ -233,7 +233,9 @@ async function createRoom(user, data) {
 
 async function api(req, url) {
   const session = String(req.headers['x-commoncart-session'] || '');
+  const authStarted = performance.now();
   const user = /^[a-f0-9]{64}$/.test(session) && await db.session(digest(session), Date.now());
+  req.authDuration = performance.now() - authStarted;
   if (url.pathname === '/api/session' && req.method === 'GET') return { user: user || null };
   if (url.pathname === '/api/logout' && req.method === 'POST') {
     if (user) await db.removeSession(digest(session));
@@ -334,11 +336,14 @@ async function api(req, url) {
     const read = (table, eligible, filter) =>
       db.discover(table, now - day, entry => nearby(entry, area, point) && eligible(entry), filter);
     const activeSince = now - requestPresenceWindow;
-    const [rooms, requests] = await Promise.all([
+    const [rooms, requests, hosted] = await Promise.all([
       read('rooms', room => room.listed && roomAcceptsBuyers(room, now), { 'body.listed': true }),
-      read('requests', entry => entry.owner && entry.lastSeen > activeSince, { 'body.lastSeen': { $gt: activeSince } })
+      read('requests', entry => entry.owner && entry.lastSeen > activeSince, { 'body.lastSeen': { $gt: activeSince } }),
+      db.memberRooms(user.id)
     ]);
-    return { rooms: rooms.map(publicRoom),
+    const ownRooms = new Set(hosted.map(decodeRoom).filter(room =>
+      room.members.some(member => member.id === room.hostId && member.userId === user.id)).map(room => room.id));
+    return { rooms: rooms.filter(room => !ownRooms.has(room.id)).map(publicRoom),
       requests: requests.map(({ owner, ...entry }) => ({ ...entry, mine: owner === user.id })) };
   }
   if (url.pathname === '/api/rooms' && req.method === 'POST') return createRoom(user, await payload(req));
@@ -364,10 +369,15 @@ async function api(req, url) {
   const match = url.pathname.match(/^\/api\/rooms\/([a-f\d-]{36})$/);
   if (!match) fail(404, 'Page not found.');
   const data = req.method === 'POST' ? await payload(req) : null;
-  // Retry only an unsaved message or case submission. Never replay a payment.
-  const retries = data?.action === 'message' ? 6 : data?.action === 'issue-open' ? 2 : 0;
+  // Retry safe actions after a rejected revision check. Never replay a payment.
+  const joinStarted = data?.action === 'join' ? performance.now() : null;
+  const retries = data?.action === 'message' ? 6 : ['issue-open', 'join'].includes(data?.action) ? 2 : 0;
   for (let attempt=0;;attempt++) {
-    try { return await roomRequest(req,url,match,data,user,token); }
+    try {
+      const result = await roomRequest(req,url,match,data,user,token);
+      if (joinStarted !== null) req.joinDuration = performance.now() - joinStarted;
+      return result;
+    }
     catch (error) {
       if (!error.revisionConflict || attempt >= retries) throw error;
       await new Promise(resolve=>setTimeout(resolve,5+Math.random()*20));
@@ -404,7 +414,10 @@ async function roomRequest(req,url,match,data,user,token) {
       const name = user.name;
       member = { id: randomUUID(), token: randomUUID(), name, userId: user.id };
       room.members.push(member);
-      await save(room);
+      if (!db.addRoomMember) await save(room);
+      else if (!(await db.addRoomMember(room.id, room[storedBody], member))) {
+        throw Object.assign(new Error('This room changed. Refresh and retry.'), { status: 409, revisionConflict: true });
+      }
     }
     return { room: memberView(room, member.token), token: member.token };
   }
@@ -578,6 +591,9 @@ app.use('/api', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const result = await api(req, apiUrl(req.originalUrl));
   res.set('X-Server-Time', String(Date.now()));
+  if (req.joinDuration !== undefined) {
+    res.set('Server-Timing', 'session;dur=' + req.authDuration.toFixed(1) + ', join;dur=' + req.joinDuration.toFixed(1));
+  }
   res.json(result);
 });
 if (!process.env.VERCEL) {

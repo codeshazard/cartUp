@@ -80,10 +80,12 @@ function timer() {
   $('timer').hidden = !deadline;
   if (deadline) $('timer').textContent = Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0') + ' left';
 }
-if (params.has('room')) setInterval(timer,1000);
+setInterval(() => { if (new URLSearchParams(location.search).has('room')) timer(); }, 1000);
 document.addEventListener('roomview', ({detail:r}) => {
+  $('back').hidden = false;
   const host = r.me.host;
-  $('room-title').textContent = r.store;
+  $('room-title').textContent = host ? 'Manage ' + r.store + ' order' : r.store + ' with ' + r.host;
+  $('room-role').textContent = host ? 'You’re hosting · Review requests, quote prices and manage pickup.' : 'You’re buying · Add your items, review your quote and track pickup.';
   const track = !host && ['locked','placed'].includes(r.stage);
   const previous = sessionStorage.getItem('cartup-panel-' + r.id);
   if (track && $('track-switch').hidden && previous !== 'chat') $('track-switch').click();
@@ -91,7 +93,7 @@ document.addEventListener('roomview', ({detail:r}) => {
   $('track-switch').hidden = !track;
   $('room-body').classList.toggle('has-tracking', track);
   $('host-name').textContent = (host ? 'Host view' : 'Host: ' + r.host) + ' · Room details';
-  $('invite-action').hidden = !r.canJoin;
+  $('invite-action').hidden = !host || !r.canJoin;
   deadline = r.stage === 'locked' ? r.deadline : r.stage === 'open' ? r.placementDeadline : null;
   timer();
   const cart = $('cart-panel');
@@ -114,6 +116,7 @@ document.addEventListener('roomview', ({detail:r}) => {
       for (const id of buyers) {
         const line = total.querySelectorAll('.bill-line')[index++];
         const payment = r.payments.find(p=>p.buyer===id);
+        if (!line?.firstChild) continue;
         line.firstChild.textContent = r.items.find(i=>i.buyer===id).buyerName;
         const status = document.createElement('small');
         status.className = payment ? 'paid' : 'due';
