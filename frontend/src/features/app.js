@@ -1,3 +1,4 @@
+import { subscribeLive } from './live.js';
 import { api } from './api.js';
 import { setMessages } from './messages.jsx';
 import { renderCheckout, updateClock, loadSupport, proofData } from './checkout.js';
@@ -19,6 +20,7 @@ let roomRevision = 0;
 let mapZoom = 15;
 let mapPins = [];
 let mapCenter;
+let discoveryLive;
 
 function worldPixel(position, zoom) {
   const size = 256 * 2 ** zoom;
@@ -340,7 +342,9 @@ $('request').addEventListener('click', () => showEditor('request'));
 $('cancel').addEventListener('click', () => $('editor').close());
 onSubmit($('listing-form'), async data => {
   if (mode === 'host') {
-    const result = await api('/api/rooms', { ...data, area, point, pickupEnds: new Date(data.pickupEnds).getTime(), listed: data.listed === 'on' });
+    const request = { ...data, area, point, pickupEnds: new Date(data.pickupEnds).getTime(), listed: data.listed === 'on' };
+    if (crypto.randomUUID) request.requestId = crypto.randomUUID();
+    const result = (request.requestId && await discoveryLive?.createRoom(request)) || await api('/api/rooms', request);
     localStorage.setItem(tokenKey(result.room.id), result.token);
     location.assign('/?room=' + result.room.id);
   } else {
@@ -403,6 +407,8 @@ if (new URLSearchParams(location.search).has('support')) {
   $('room').hidden = false;
   let busy = false;
   let version;
+  let live;
+  let refreshQueued = false;
   async function loadTrust() {
     if (document.hidden) return;
     try {
@@ -420,7 +426,10 @@ if (new URLSearchParams(location.search).has('support')) {
     } catch { /* Keep the room usable while history is unavailable. */ }
   }
   async function refresh() {
-    if (busy) return;
+    if (busy) {
+      refreshQueued = true;
+      return;
+    }
     busy = true;
     const revision = roomRevision;
     try {
@@ -432,12 +441,28 @@ if (new URLSearchParams(location.search).has('support')) {
         if (changed) loadTrust();
       }
     } catch (error) { feedback(error.message); }
-    finally { busy = false; }
+    finally {
+      busy = false;
+      if (room?.me && !live) live = subscribeLive(roomId, refresh);
+      if (refreshQueued) {
+        refreshQueued = false;
+        refresh();
+      }
+    }
   }
   refresh();
   setInterval(loadTrust, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  setInterval(() => { if (!document.hidden && room?.me) refresh(); }, 2500);
+  let lastRefresh = 0;
+  setInterval(() => {
+    if (document.hidden || !room?.me) return;
+    const deadline = room.stage === 'locked' ? room.deadline : room.stage === 'open' ? room.placementDeadline : undefined;
+    const now = Date.now();
+    if (now - lastRefresh >= (live?.isReady() ? 20000 : 2500) || (deadline && now >= deadline)) {
+      lastRefresh = now;
+      refresh();
+    }
+  }, 2500);
   setInterval(() => updateClock(room), 1000);
 } else {
   let updatingNearby = false;
@@ -449,7 +474,15 @@ if (new URLSearchParams(location.search).has('support')) {
     catch { updateNearbyStatus('Connection interrupted. Retrying…'); }
     finally { updatingNearby = false; }
   }
-  setInterval(monitorNearby, 2500);
+  discoveryLive = subscribeLive(undefined, monitorNearby);
+  let lastRefresh = 0;
+  setInterval(() => {
+    const now = Date.now();
+    if (now - lastRefresh >= (discoveryLive.isReady() ? 10000 : 2500)) {
+      lastRefresh = now;
+      monitorNearby();
+    }
+  }, 2500);
   document.addEventListener('visibilitychange', monitorNearby);
 }
 }

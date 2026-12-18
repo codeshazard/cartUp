@@ -66,3 +66,7 @@ The browser calls same-origin endpoints under /api. The existing gateway URL sti
 MongoDB session validation reads the session and its account in one database operation. Discovery reads upcoming open rooms and recently active requests in parallel, and MongoDB leaves cart and chat payloads out of nearby room results. The presence update uses an index on request owner and last-seen time.
 
 Use npm run dev for Vite hot reload while the Express server listens on port 3080 in another terminal. The Vite dev server proxies API calls to Express.
+
+## Live room updates
+
+CartUp uses authenticated WebSockets at /api/live to notify room members of changes. Discovery uses the socket to create rooms when connected. If a connection drops before the reply arrives, the HTTP fallback reuses the same request ID. Room sockets carry change notifications, and the existing versioned HTTP endpoint serves authorized room data. MongoDB change streams share updates across Vercel instances. For local SQLite, Express sends notifications within the server process. When a socket is unavailable, the browser falls back to polling.

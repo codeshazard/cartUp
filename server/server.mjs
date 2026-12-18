@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import { attachRealtime } from './realtime/socket.mjs';
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
@@ -83,6 +85,7 @@ async function save(room) {
   const version = await db.saveRoom(room, room[storedBody]);
   if (!version) fail(409, 'This room changed. Refresh and retry.');
   room[storedBody] = version;
+  if (db.local) publish(room.id);
 }
 function memberView(room, token) {
   const member = room.members.find(person => person.token === token);
@@ -154,6 +157,41 @@ function roomAcceptsBuyers(room, now = Date.now()) {
 }
 function checkCapacity(list, max) {
   if (list.length >= max) fail(409, 'This room has reached its pilot limit.');
+}
+
+async function createRoom(user, data) {
+  const requestId = data.requestId;
+  if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId))) {
+    fail(400, 'Invalid room creation request ID.');
+  }
+  const id = requestId
+    ? digest(user.id + ':' + requestId).slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+    : randomUUID();
+  try {
+    const host = user.name;
+    const member = { id: randomUUID(), token: randomUUID(), name: host, userId: user.id };
+    const room = { id, ...location(data), store: storeName(data.store), host, hostId: member.id,
+      pickup: required(data.pickup, 90, 'Pickup point'), time: required(data.time, 60, 'Pickup time'),
+      listed: data.listed === true, created: Date.now(), members: [member], messages: [], items: [] };
+    if (room.listed || data.pickupEnds !== undefined) {
+      const end = Number(data.pickupEnds);
+      if (!Number.isSafeInteger(end) || end <= Date.now() || end > Date.now() + day) fail(400, 'Choose a pickup end time within the next 24 hours.');
+      room.pickupEnds = end;
+    }
+    updateOrder(room);
+    await save(room);
+    if (db.local) publish('discovery');
+    return { room: memberView(room, member.token), token: member.token };
+  } catch (error) {
+    if (!requestId) throw error;
+    const existing = await db.room(id);
+    if (!existing) throw error;
+    const room = decodeRoom(existing);
+    const host = room.members.find(member => member.id === room.hostId && member.userId === user.id);
+    if (!host) throw error;
+    updateOrder(room);
+    return { room: memberView(room, host.token), token: host.token };
+  }
 }
 
 async function api(req, url) {
@@ -249,27 +287,13 @@ async function api(req, url) {
         .map(({ owner, ...entry }) => ({ ...entry, mine: owner === user.id }))
     };
   }
-  if (url.pathname === '/api/rooms' && req.method === 'POST') {
-    const data = await payload(req);
-    const host = user.name;
-    const member = { id: randomUUID(), token: randomUUID(), name: host, userId: user.id };
-    const room = { id: randomUUID(), ...location(data), store: storeName(data.store), host, hostId: member.id,
-      pickup: required(data.pickup, 90, 'Pickup point'), time: required(data.time, 60, 'Pickup time'),
-      listed: data.listed === true, created: Date.now(), members: [member], messages: [], items: [] };
-    if (room.listed || data.pickupEnds !== undefined) {
-      const end = Number(data.pickupEnds);
-      if (!Number.isSafeInteger(end) || end <= Date.now() || end > Date.now() + day) fail(400, 'Choose a pickup end time within the next 24 hours.');
-      room.pickupEnds = end;
-    }
-    updateOrder(room);
-    await save(room);
-    return { room: memberView(room, member.token), token: member.token };
-  }
+  if (url.pathname === '/api/rooms' && req.method === 'POST') return createRoom(user, await payload(req));
   if (url.pathname === '/api/requests' && req.method === 'POST') {
     const data = await payload(req);
     const now = Date.now();
     const entry = { id: randomUUID(), ...location(data), store: storeName(data.store), created: now, lastSeen: now, owner: user.id };
     await db.addRequest(entry);
+    if (db.local) publish('discovery');
     return { id: entry.id };
   }
   if (url.pathname === '/api/requests/presence' && req.method === 'POST') {
@@ -280,6 +304,7 @@ async function api(req, url) {
   if (url.pathname === '/api/requests/withdraw' && req.method === 'POST') {
     const data = await payload(req);
     if (!(await db.withdrawRequest(String(data.id || ''), user.id))) fail(404, 'Your request could not be found.');
+    if (db.local) publish('discovery');
     return { ok: true };
   }
   const match = url.pathname.match(/^\/api\/rooms\/([a-f\d-]{36})$/);
@@ -440,9 +465,28 @@ app.use((error, req, res, next) => {
   res.status(error.status || 500).json({ error: error.status ? error.message : 'Something went wrong on the server.' });
 });
 
+export const server = createServer(app);
+const publish = attachRealtime(server, {
+  watch: db.watchRealtime,
+  async create(session, data) {
+    const user = await db.session(digest(session), Date.now());
+    if (!user) fail(401, 'Sign in to continue.');
+    return createRoom(user, data);
+  },
+  async authorize(session, roomId) {
+    if (typeof session !== 'string' || !/^[a-f0-9]{64}$/.test(session)) return false;
+    if (roomId !== undefined && (typeof roomId !== 'string' || !/^[a-f\d-]{36}$/.test(roomId))) return false;
+    const user = await db.session(digest(session), Date.now());
+    if (!user) return false;
+    if (!roomId) return true;
+    const row = await db.room(roomId);
+    return Boolean(row && decodeRoom(row).members.some(member => member.userId === user.id));
+  }
+});
+
 export function startServer() {
   const shareOnNetwork = process.argv.includes('--lan');
-  const server = app.listen(Number(process.env.PORT || 3080), process.env.HOST || (shareOnNetwork ? '0.0.0.0' : '127.0.0.1'), () => {
+  server.listen(Number(process.env.PORT || 3080), process.env.HOST || (shareOnNetwork ? '0.0.0.0' : '127.0.0.1'), () => {
   const port = server.address().port;
   console.log('Open on this PC: http://127.0.0.1:' + port + '/');
   if (shareOnNetwork && server.address().address === '0.0.0.0') {

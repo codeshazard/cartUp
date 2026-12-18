@@ -3,7 +3,7 @@
   "outputDirectory": "frontend/dist",
   "rewrites": [
     {
-      "source": "/api/:route((?!gateway$).*)",
+      "source": "/api/:route((?!(?:gateway|live)$).*)",
       "destination": "/api/gateway?route=:route"
     }
   ],

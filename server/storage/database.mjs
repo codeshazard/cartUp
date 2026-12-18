@@ -127,6 +127,25 @@ async function connectMongo() {
     removeSession: token => sessions.deleteOne({ _id: token }),
     room: id => rooms.findOne({ _id: id }),
     rooms: () => rooms.find().sort({ 'body.created': -1 }).toArray(),
+    watchRealtime(publish, unavailable) {
+      const stream = db.watch([{ $match: {
+        $or: [
+          { 'ns.coll': rooms.collectionName, operationType: { $in: ['insert', 'update', 'replace'] } },
+          { 'ns.coll': requests.collectionName, operationType: { $in: ['insert', 'delete'] } }
+        ]
+      } }]);
+      stream.on('change', change => {
+        if (change.ns.coll === requests.collectionName || change.operationType === 'insert') publish('discovery');
+        if (change.ns.coll === rooms.collectionName) publish(String(change.documentKey._id));
+      });
+      stream.on('error', unavailable);
+      let stopped = false;
+      stream.on('close', () => { if (!stopped) unavailable(); });
+      return () => {
+        stopped = true;
+        stream.close().catch(() => {});
+      };
+    },
     nearbyRooms: (now, placementWindow) => rooms.find({
       'body.created': { $gt: now - placementWindow },
       'body.listed': true, 'body.stage': 'open', 'body.pickupEnds': { $gt: now }
