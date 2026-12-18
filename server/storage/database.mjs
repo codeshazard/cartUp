@@ -20,9 +20,24 @@ export async function connectDatabase() {
   const run = (sql, ...args) => local.prepare(sql).run(...args);
   return {
     local,
-    user: email => get('SELECT users.*, EXISTS (SELECT 1 FROM support_admin WHERE user_id=users.id) AS isAdmin FROM users WHERE email=?', email),
+    user: email => get('SELECT * FROM users WHERE email=?', email),
     addUser: ({ id, email, name, salt, hash }) =>
       Boolean(run('INSERT OR IGNORE INTO users VALUES (?, ?, ?, ?, ?)', id, email, name, salt, hash).changes),
+    admin: () => get("SELECT users.hash = '' AS pending FROM users JOIN support_admin ON users.id = support_admin.user_id WHERE slot=1"),
+    provisionAdmin({ email, name, salt, hash }) {
+      local.exec('BEGIN IMMEDIATE');
+      try {
+        const assigned = get('SELECT user_id FROM support_admin WHERE slot=1');
+        if (!assigned) {
+          const id = randomUUID();
+          run('INSERT INTO users VALUES (?, ?, ?, ?, ?)', id, email, name, salt, hash);
+          run('INSERT INTO support_admin VALUES (1, ?)', id);
+        } else if (hash) {
+          run("UPDATE users SET salt=?, hash=? WHERE id=? AND email=? AND hash=''", salt, hash, assigned.user_id, email);
+        }
+        local.exec('COMMIT');
+      } catch (error) { local.exec('ROLLBACK'); throw error; }
+    },
     session: (token, now) => get('SELECT users.id, users.name, EXISTS (SELECT 1 FROM support_admin WHERE user_id=users.id) AS isAdmin FROM sessions JOIN users ON users.id=sessions.user_id WHERE token=? AND expires>?', token, now),
     addSession(token, id, expires, now) {
       run('DELETE FROM sessions WHERE expires<=?', now);
@@ -30,25 +45,39 @@ export async function connectDatabase() {
     },
     removeSession: token => run('DELETE FROM sessions WHERE token=?', token),
     room: id => get('SELECT body FROM rooms WHERE id=?', id),
+    memberRooms: userId => local.prepare(`
+      SELECT json_remove(body, '$.items', '$.proof', '$.messages', '$.gatewayOrders') AS body
+      FROM rooms WHERE EXISTS (
+        SELECT 1 FROM json_each(rooms.body, '$.members') AS member
+        WHERE json_extract(member.value, '$.userId') = ?
+      ) ORDER BY rowid DESC`).all(userId),
     rooms: () => local.prepare('SELECT body FROM rooms ORDER BY rowid DESC').all(),
-    nearbyRooms: (now, placementWindow) => local.prepare(`
-      SELECT json_remove(body, '$.items', '$.messages', '$.proof', '$.members', '$.payments') AS body
-      FROM rooms WHERE json_extract(body, '$.created') > ? AND json_extract(body, '$.listed') = 1
-      AND json_extract(body, '$.stage') = 'open' AND json_extract(body, '$.pickupEnds') > ?
-      ORDER BY rowid DESC`).all(now - placementWindow, now),
+    discover(table, since, matches) {
+      const query = table === 'rooms'
+        ? "SELECT json_remove(body, '$.items', '$.messages', '$.proof', '$.members', '$.payments') AS body FROM rooms"
+        : 'SELECT body FROM requests';
+      const rows = local.prepare(`${query} WHERE json_extract(body, '$.created') > ? ORDER BY rowid DESC`);
+      const results = [];
+      for (const row of rows.iterate(since)) {
+        const entry = JSON.parse(row.body);
+        if (matches(entry)) results.push(entry);
+        if (results.length === 500) break;
+      }
+      return results;
+    },
     trustRooms: ids => local.prepare(`SELECT json_remove(body, '$.items', '$.messages', '$.proof') AS body FROM rooms
       WHERE json_extract(body, '$.deadline') IS NOT NULL AND EXISTS (
         SELECT 1 FROM json_each(body, '$.members') WHERE json_extract(value, '$.userId') IN (SELECT value FROM json_each(?))
       )`).all(JSON.stringify(ids)),
+    dueRooms: now => local.prepare(`SELECT body FROM rooms WHERE EXISTS (
+      SELECT 1 FROM json_each(body, '$.payments') WHERE json_extract(value, '$.protectUntil') <= ?
+      AND json_extract(value, '$.releasedAt') IS NULL)`).all(now),
     saveRoom(room, previous) {
       const body = JSON.stringify(room);
       if (!previous) run('INSERT INTO rooms(id, body) VALUES (?, ?)', room.id, body);
       else if (!run('UPDATE rooms SET body=? WHERE id=? AND body=?', body, room.id, previous).changes) return null;
       return body;
     },
-    nearbyRequests: (createdAfter, seenAfter) => local.prepare(`
-      SELECT body FROM requests WHERE json_extract(body, '$.created') > ?
-      AND json_extract(body, '$.lastSeen') > ? ORDER BY rowid DESC`).all(createdAfter, seenAfter),
     addRequest: entry => run('INSERT INTO requests VALUES (?, ?)', entry.id, JSON.stringify(entry)),
     refreshRequests: (owner, now, cutoff) => run(
       "UPDATE requests SET body=json_set(body, '$.lastSeen', ?) WHERE json_extract(body, '$.owner')=? AND json_extract(body, '$.lastSeen')>? AND json_extract(body, '$.lastSeen')<?",
@@ -109,24 +138,28 @@ async function connectMongo() {
       return account && { ...account, id: account._id };
     },
     addUser,
-    admin: () => users.findOne({ _id: 'commoncart-support-admin', isAdmin: true }),
-    async provisionAdmin(account) { await addUser({ ...account, id: 'commoncart-support-admin', isAdmin: true }); },
+    admin: () => users.findOne({ _id: 'commoncart-support-admin', isAdmin: true }, { projection: { pending: 1 } }),
+    async provisionAdmin(account) {
+      const id = 'commoncart-support-admin';
+      const inserted = await addUser({ ...account, id, isAdmin: true, pending: !account.hash });
+      if (inserted) return;
+      // A concurrent cold start may have created the account first.
+      const filter = { _id: id, email: account.email, isAdmin: true };
+      if (account.hash) await users.updateOne({ ...filter, pending: true, hash: '' },
+        { $set: { salt: account.salt, hash: account.hash, pending: false } });
+      if (!await users.findOne(filter, { projection: { _id: 1 } }))
+        throw new Error('The reserved admin account conflicts with an existing user.');
+    },
     async session(token, now) {
-      const account = await sessions.aggregate([
+      return sessions.aggregate([
         { $match: { _id: token, expires: { $gt: new Date(now) } } },
-        { $lookup: {
-          from: users.collectionName, localField: 'userId', foreignField: '_id',
-          pipeline: [{ $project: { name: 1, isAdmin: 1 } }], as: 'account'
-        } },
+        { $lookup: { from: 'users', localField: 'userId', foreignField: '_id', as: 'account' } },
         { $unwind: '$account' },
-        { $replaceWith: '$account' }
+        { $project: { _id: 0, id: '$account._id', name: '$account.name', isAdmin: { $cond: ['$account.isAdmin', 1, 0] } } }
       ]).next();
-      return account && { id: account._id, name: account.name, isAdmin: account.isAdmin ? 1 : 0 };
     },
     addSession: (token, id, expires) => sessions.insertOne({ _id: token, userId: id, expires: new Date(expires) }),
     removeSession: token => sessions.deleteOne({ _id: token }),
-    room: id => rooms.findOne({ _id: id }),
-    rooms: () => rooms.find().sort({ 'body.created': -1 }).toArray(),
     watchRealtime(publish, unavailable) {
       const stream = db.watch([{ $match: {
         $or: [
@@ -146,17 +179,49 @@ async function connectMongo() {
         stream.close().catch(() => {});
       };
     },
-    nearbyRooms: (now, placementWindow) => rooms.find({
-      'body.created': { $gt: now - placementWindow },
-      'body.listed': true, 'body.stage': 'open', 'body.pickupEnds': { $gt: now }
-    }, { projection: {
-      'body.id': 1, 'body.store': 1, 'body.area': 1, 'body.point': 1, 'body.pickup': 1,
-      'body.time': 1, 'body.host': 1, 'body.created': 1, 'body.listed': 1, 'body.stage': 1, 'body.pickupEnds': 1
+    room: id => rooms.findOne({ _id: id }),
+    async roomPreview(id, token) {
+      // Polls only need screenshot presence. Keep full documents for writes and image downloads.
+      const row = await rooms.aggregate([
+        { $match: { _id: id } },
+        { $unset: 'body.evidence' },
+        { $set: { 'body.items': { $map: {
+          input: '$body.items', as: 'item',
+          in: { $mergeObjects: ['$$item', { image: { $ne: [{ $ifNull: ['$$item.image', ''] }, ''] } }] }
+        } } } }
+      ]).next();
+      // Legacy membership migration can write during a GET.
+      if (row?.body.members.some(person => !person.userId && person.token === token)) {
+        return rooms.findOne({ _id: id });
+      }
+      return row;
+    },
+    memberRooms: userId => rooms.find({ 'body.members.userId': userId }, { projection: {
+      'body.id': 1, 'body.store': 1, 'body.pickup': 1, 'body.created': 1, 'body.stage': 1,
+      'body.hostId': 1, 'body.members.id': 1, 'body.members.userId': 1, 'body.payments': 1, 'body.deadline': 1,
+      'body.delivery': 1, 'body.orderMinutes': 1, 'body.pickupEnds': 1
     } }).sort({ 'body.created': -1 }).toArray(),
+    rooms: () => rooms.find({}, {projection:{'body.evidence':0}}).sort({ 'body.created': -1 }).toArray(),
+    async discover(table, since, matches, filter) {
+      const collection = table === 'rooms' ? rooms : requests;
+      const cursor = collection.find({ ...filter, 'body.created': { $gt: since } }).sort({ 'body.created': -1 });
+      if (table === 'rooms') cursor.project({
+        'body.evidence': 0, 'body.items': 0, 'body.messages': 0, 'body.proof': 0, 'body.members': 0, 'body.payments': 0
+      });
+      const results = [];
+      for await (const { body } of cursor) {
+        if (matches(body)) results.push(body);
+        if (results.length === 500) break;
+      }
+      return results;
+    },
     trustRooms: ids => rooms.find({ 'body.members.userId': { $in: ids }, 'body.deadline': { $exists: true } }, { projection: {
       'body.stage': 1, 'body.deadline': 1, 'body.hostId': 1, 'body.members.id': 1, 'body.members.userId': 1,
       'body.payments.buyer': 1, 'body.payments.handoffAt': 1, 'body.payments.report.status': 1, 'body.hostRatings': 1
     } }).toArray(),
+    dueRooms: now => rooms.find({ 'body.payments': { $elemMatch: {
+      protectUntil: { $lte: now }, releasedAt: { $exists: false }
+    } } }).limit(50).toArray(),
     async saveRoom(room, previous) {
       const revision = randomUUID();
       if (Buffer.byteLength(JSON.stringify(room)) > 3500000) {
@@ -166,9 +231,6 @@ async function connectMongo() {
       else if (!(await rooms.updateOne({ _id: room.id, revision: previous }, { $set: { body: room, revision } })).matchedCount) return null;
       return revision;
     },
-    nearbyRequests: (createdAfter, seenAfter) => requests.find({
-      'body.created': { $gt: createdAfter }, 'body.lastSeen': { $gt: seenAfter }
-    }).sort({ 'body.created': -1 }).toArray(),
     addRequest: entry => requests.insertOne({ _id: entry.id, body: entry }),
     refreshRequests: (owner, now, cutoff) => requests.updateMany(
       { 'body.owner': owner, 'body.lastSeen': { $gt: cutoff } }, { $max: { 'body.lastSeen': now } }

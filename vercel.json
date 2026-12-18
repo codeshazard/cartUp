@@ -1,6 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
   "outputDirectory": "frontend/dist",
   "rewrites": [
     {
@@ -32,5 +31,28 @@
       ]
     }
   ],
-  "buildCommand": "npm run build"
+  "buildCommand": "npm run build",
+  "framework": null,
+  "redirects": [
+    {
+      "source": "/stitch-frontend",
+      "destination": "/",
+      "permanent": false
+    },
+    {
+      "source": "/stitch-frontend/index.html",
+      "destination": "/",
+      "permanent": false
+    },
+    {
+      "source": "/neubrutalism-frontend",
+      "destination": "/",
+      "permanent": false
+    },
+    {
+      "source": "/neubrutalism-frontend/index.html",
+      "destination": "/",
+      "permanent": false
+    }
+  ]
 }
