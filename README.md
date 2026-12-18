@@ -28,7 +28,7 @@ On mobile, Chat counts new messages while the cart is open. Cart counts requests
 
 ## Run locally
 
-Requires Node.js 24.x and npm. A fresh local setup uses SQLite.
+Requires Node.js 24.x and npm. A fresh local setup uses SQLite. CartUp uses React and Vite on the frontend and Express on the backend.
 
 ```sh
 git clone https://github.com/codeshazard/cartUp.git
@@ -55,13 +55,15 @@ Startup reserves one support account on both databases. Sign in as `admin` or `a
 
 ## Deploy on Vercel
 
-Import the GitHub repository and use the repository root as the project’s Root Directory. The checked-in `vercel.json` sets `public` as the output directory, and `api/gateway.mjs` handles backend requests. Set `MONGODB_URI` as a server-side environment variable and make sure Atlas allows connections from the deployment. Keep database credentials and admin passwords out of Git.
+Import the GitHub repository and use the repository root as the project’s Root Directory. The checked-in `vercel.json` builds the React frontend to `frontend/dist`. HTTP requests route to Express through `api/gateway.mjs`, and `api/live.mjs` serves WebSockets. Set `MONGODB_URI` as a server-side environment variable and make sure Atlas allows connections from the deployment. Keep database credentials and admin passwords out of Git.
 
 ## Project layout
 
 | Path | Purpose |
 | --- | --- |
-| `public/` | HTML, CSS, and browser JavaScript for discovery, rooms, checkout, and support. |
+| `frontend/src/components/` | React views for authentication, discovery, rooms, profiles, and support. |
+| `frontend/src/features/` | Chat rendering, interaction controllers, and realtime client. |
+| `frontend/src/styles/` | CartUp styles. |
 | `server/orders/` | Order states, proof, handoff, and report handling. |
 | `server/storage/` | SQLite and MongoDB storage. |
 | `server/payments/` | Optional Razorpay Test Mode integration. |
@@ -69,4 +71,8 @@ Import the GitHub repository and use the repository root as the project’s Root
 
 ## Frontend
 
-Stitch is served at the root URL. The page lives in `public/index.html`, with scripts, styles and locally hosted fonts in their respective subdirectories. Restart the local server after editing static assets.
+The current CartUp interface is served at the root URL. Vite bundles the React views, scripts and styles, and copies the local fonts from `frontend/public/fonts`. Run `npm run dev` with Express listening on port 3080 for frontend hot reload.
+
+## Live updates
+
+Discovery can create a room on an authenticated WebSocket. If the connection drops while creation is pending, the HTTP fallback reuses the same request ID. Open rooms get change notifications and fetch the updated room through the existing versioned API. MongoDB change streams fan out notifications across instances, with polling available when the socket is unavailable.

@@ -1,3 +1,5 @@
+import { subscribeLive } from './live.js';
+import { setMessages } from './messages.jsx';
 import { renderCheckout, updateClock, loadSupport, proofData } from './checkout.js';
 import { shoppingGroups } from './progress.js';
 const $ = id => document.getElementById(id);
@@ -10,7 +12,8 @@ let area = '';
 let point = null;
 let mode;
 let room;
-let renderedMessages = 0;
+let renderedMessages = '';
+let discoveryLive;
 let readMessages;
 function updateActivity() {
   if (!room?.me) return;
@@ -92,10 +95,7 @@ async function api(path, data, token, signal) {
   if (session) headers['X-CommonCart-Session'] = session;
   if (data) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = 'Bearer ' + token;
-  const target = new URL(path, location.origin);
-  target.searchParams.set('route', target.pathname.slice('/api/'.length));
-  target.pathname = '/api/gateway';
-  const response = await fetch(target, { method: data ? 'POST' : 'GET', headers, body: data ? JSON.stringify(data) : undefined,
+  const response = await fetch(path, { method: data ? 'POST' : 'GET', headers, body: data ? JSON.stringify(data) : undefined,
     signal: signal ?? (data ? undefined : AbortSignal.timeout(15000)) });
   const result = await response.json();
   const serverTime = Number(response.headers.get('X-Server-Time')) || Date.parse(response.headers.get('date'));
@@ -371,17 +371,10 @@ function showRoom(next) {
   document.dispatchEvent(new CustomEvent('roomview', { detail: room }));
   $('members').textContent = room.people.map(person => person.name).join(', ');
   updateActivity();
-  if (room.messages.length < renderedMessages) renderedMessages = 0;
-  if (room.messages.length !== renderedMessages || !$('messages').children.length) {
-    const log = $('messages');
-    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
-    const previousScroll = log.scrollTop;
-    if (!renderedMessages) log.replaceChildren();
-    for (const message of room.messages.slice(renderedMessages))
-      log.append(el('p', message.name + ' · ' + message.text, 'entry'));
-    renderedMessages = room.messages.length;
-    if (!room.messages.length) log.append(el('p', 'No messages yet.'));
-    log.scrollTop = atEnd ? log.scrollHeight : previousScroll;
+  const messages = JSON.stringify(room.messages);
+  if (messages !== renderedMessages) {
+    renderedMessages = messages;
+    setMessages(room.messages);
   }
   const items = JSON.stringify([room.items, room.groupCart, room.stage, room.checkoutPending, room.payments.map(({ buyer, status, refund }) => [buyer, status, refund])]);
   if (items === shownItems) return;
@@ -609,7 +602,9 @@ $('request').addEventListener('click', () => showEditor('request'));
 $('cancel').addEventListener('click', () => $('editor').close());
 onSubmit($('listing-form'), async data => {
   if (mode === 'host') {
-    const result = await api('/api/rooms', { ...data, area, point, listed: data.listed === 'on' });
+    const request = { ...data, area, point, listed: data.listed === 'on' };
+    if (crypto.randomUUID) request.requestId = crypto.randomUUID();
+    const result = (request.requestId && await discoveryLive?.createRoom(request)) || await api('/api/rooms', request);
     localStorage.setItem(tokenKey(result.room.id), result.token);
     location.assign(location.pathname + '?room=' + result.room.id);
   } else {
@@ -680,16 +675,23 @@ $('account-actions').hidden = !signedIn;
 $('support-link').hidden = !account?.isAdmin;
 $('application').hidden = !signedIn;
 // Schedule after completion to avoid overlapping requests on slow connections.
-function poll(task, failed, immediate = false, interval = 2500) {
-  let timer, running = false, delay = interval;
+function poll(task, failed, immediate = false, interval = () => 2500) {
+  let timer, running = false, queued = false, failures = 0;
+  const schedule = () => {
+    const baseline = typeof interval === 'function' ? interval() : interval;
+    timer = setTimeout(tick, failures ? Math.min(baseline * 2 ** failures, 30000) : baseline);
+  };
   async function tick() {
-    if (running || document.hidden) return;
+    clearTimeout(timer);
+    if (document.hidden) return;
+    if (running) { queued = true; return; }
     running = true;
-    try { await task(); delay = interval; }
-    catch (error) { delay = Math.min(delay * 2, 30000); failed(error); }
+    try { await task(); failures = 0; }
+    catch (error) { failures = Math.min(failures + 1, 4); failed(error); }
     finally {
       running = false;
-      if (!document.hidden) timer = setTimeout(tick, delay);
+      if (queued) { queued = false; tick(); }
+      else if (!document.hidden) schedule();
     }
   }
   document.addEventListener('visibilitychange', () => {
@@ -697,7 +699,8 @@ function poll(task, failed, immediate = false, interval = 2500) {
     if (!document.hidden) tick();
   });
   if (immediate) tick();
-  else timer = setTimeout(tick, delay);
+  else schedule();
+  return tick;
 }
 if (signedIn) startApplication();
 function startApplication() {
@@ -753,7 +756,8 @@ if (!roomId && new URLSearchParams(location.search).has('profile')) {
     finally { loadingTrust = false; }
   }
   const interrupted = 'Room updates interrupted. Retrying…';
-  poll(async () => {
+  let roomLive;
+  const refresh = poll(async () => {
     const revision = roomRevision;
     const result = await api(roomPath + (roomVersion ? '?version=' + roomVersion : ''), undefined, localStorage.getItem(tokenKey(roomId)));
     if ($('notice').textContent === interrupted) feedback();
@@ -761,15 +765,21 @@ if (!roomId && new URLSearchParams(location.search).has('profile')) {
       const changed = !room || room.stage !== result.room.stage;
       showRoom(result.room);
       roomVersion = result.version;
+      if (room.me && !roomLive) roomLive = subscribeLive(roomId, refresh);
       if (changed) loadTrust();
     }
-  }, error => feedback(room ? interrupted : error.message), true);
+  }, error => feedback(room ? interrupted : error.message), true, () => {
+    const deadline = room?.stage === 'locked' ? room.deadline : room?.stage === 'open' ? room.placementDeadline : null;
+    if (!roomLive?.isReady()) return 2500;
+    return deadline ? Math.max(1000, Math.min(10000, deadline - Date.now())) : 10000;
+  });
   $('room-info').addEventListener('toggle', loadTrust);
   setInterval(loadTrust, 30000);
   setInterval(() => updateClock(room), 1000);
 } else {
-  poll(async () => {
-    if (area && !$('nearby').hidden) await nearby();
-  }, () => updateNearbyStatus('Connection interrupted. Retrying…'));
+  const refresh = poll(async () => {
+    if (area && !$('nearby').hidden && !$('editor').open) await nearby();
+  }, () => updateNearbyStatus('Connection interrupted. Retrying…'), false, () => discoveryLive?.isReady() ? 10000 : 2500);
+  discoveryLive = subscribeLive(undefined, refresh);
 }
 }

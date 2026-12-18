@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { orderProgress, readiness, shoppingGroups } from '../public/scripts/progress.js';
+import { orderProgress, readiness, shoppingGroups } from '../frontend/src/features/progress.js';
 
 test('shopping list combines matching variants but preserves screenshots and different sizes', () => {
   const tea = { id: 'a', name: 'Tea 100g', quantity: 1, status: 'Agreed', link: 'https://example.test/tea' };

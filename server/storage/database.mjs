@@ -122,7 +122,8 @@ async function connectMongo() {
     sessions.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }),
     rooms.createIndex({ 'body.created': -1 }),
     rooms.createIndex({ 'body.members.userId': 1 }),
-    requests.createIndex({ 'body.created': -1 })
+    requests.createIndex({ 'body.created': -1 }),
+    requests.createIndex({ 'body.owner': 1, 'body.lastSeen': -1 })
   ]);
   async function addUser({ id, ...account }) {
     try { await users.insertOne({ _id: id, ...account }); return true; }
@@ -159,6 +160,25 @@ async function connectMongo() {
     },
     addSession: (token, id, expires) => sessions.insertOne({ _id: token, userId: id, expires: new Date(expires) }),
     removeSession: token => sessions.deleteOne({ _id: token }),
+    watchRealtime(publish, unavailable) {
+      const stream = db.watch([{ $match: {
+        $or: [
+          { 'ns.coll': rooms.collectionName, operationType: { $in: ['insert', 'update', 'replace'] } },
+          { 'ns.coll': requests.collectionName, operationType: { $in: ['insert', 'delete'] } }
+        ]
+      } }]);
+      stream.on('change', change => {
+        if (change.ns.coll === requests.collectionName || change.operationType === 'insert') publish('discovery');
+        if (change.ns.coll === rooms.collectionName) publish(String(change.documentKey._id));
+      });
+      stream.on('error', unavailable);
+      let stopped = false;
+      stream.on('close', () => { if (!stopped) unavailable(); });
+      return () => {
+        stopped = true;
+        stream.close().catch(() => {});
+      };
+    },
     room: id => rooms.findOne({ _id: id }),
     async roomPreview(id, token) {
       // Polls only need screenshot presence. Keep full documents for writes and image downloads.

@@ -1,3 +1,5 @@
-import { handleWeb } from '../server/server.mjs';
+import { app } from '../server/server.mjs';
 
-export default { fetch: handleWeb };
+export default function handler(req, res) {
+  return app(req, res);
+}

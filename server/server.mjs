@@ -1,7 +1,9 @@
 import { issueAction } from './orders/issues.mjs';
-import { groupItems } from '../public/scripts/progress.js';
+import { groupItems } from '../frontend/src/features/progress.js';
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import express from 'express';
+import { fileURLToPath } from 'node:url';
+import { attachRealtime } from './realtime/socket.mjs';
 import { randomUUID, randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { connectDatabase } from './storage/database.mjs';
@@ -12,22 +14,6 @@ const razorpay = createRazorpayTest(process.env.RAZORPAY_KEY_ID, process.env.RAZ
 const checkoutInFlight = new Set();
 
 const db = await connectDatabase();
-const staticFiles = new Map();
-if (!process.env.VERCEL) {
-  const types = { html: 'text/html', css: 'text/css', js: 'text/javascript', woff2: 'font/woff2' };
-  for (const file of [
-    'index.html', 'scripts/main.js', 'scripts/app.js', 'scripts/progress.js', 'scripts/checkout.js',
-    'styles/base.css', 'styles/style.css', 'styles/cart.css',
-    'fonts/archivo-black.woff2', 'fonts/ibm-plex-mono.woff2', 'fonts/jakarta.woff2'
-  ]) {
-    const type = types[file.split('.').pop()];
-    staticFiles.set('/' + file, {
-      type: type.startsWith('text/') ? type + '; charset=utf-8' : type,
-      body: readFileSync(new URL('../public/' + file, import.meta.url))
-    });
-  }
-  staticFiles.set('/', staticFiles.get('/index.html'));
-}
 const stores = ['Instamart', 'Blinkit', 'Zepto', 'Other'];
 const day = 86400000;
 const requestPresenceWindow = 5 * 60 * 1000;
@@ -114,6 +100,7 @@ async function save(room) {
   const version = await db.saveRoom(room, room[storedBody]);
   if (!version) throw Object.assign(new Error('This room changed. Refresh and retry.'),{status:409,revisionConflict:true});
   room[storedBody] = version;
+  if (db.local) publish(room.id);
 }
 function memberView(room, token) {
   const member = room.members.find(person => person.token === token);
@@ -193,6 +180,55 @@ function roomAcceptsBuyers(room, now = Date.now()) {
 }
 function checkCapacity(list, max) {
   if (list.length >= max) fail(409, 'This room has reached its pilot limit.');
+}
+
+async function createRoom(user, data) {
+  const requestId = data.requestId;
+  if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId))) {
+    fail(400, 'Invalid room creation request ID.');
+  }
+  const id = requestId
+    ? digest(user.id + ':' + requestId).slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+    : randomUUID();
+  try {
+    const host = user.name;
+    const member = { id: randomUUID(), token: randomUUID(), name: host, userId: user.id };
+    const room = { id, ...location(data), store: storeName(data.store), host, hostId: member.id,
+      pickup: required(data.pickup, 90, 'Pickup point'),
+      listed: data.listed === true, created: Date.now(), members: [member], messages: [], items: [] };
+    if (data.pickupStarts === undefined && data.pickupEnds === undefined && data.time === undefined) {
+      const minutes = Number(data.orderMinutes ?? 30);
+      if (![10, 15, 20, 30].includes(minutes)) fail(400, 'Choose a valid order deadline.');
+      room.orderMinutes = minutes;
+      room.delivery = {};
+      room.time = 'Pickup confirmed after delivery';
+    } else if (room.listed || data.pickupEnds !== undefined || data.pickupStarts !== undefined) {
+      const end = Number(data.pickupEnds);
+      if (!Number.isSafeInteger(end) || end <= Date.now() || end > Date.now() + day) fail(400, 'Choose a pickup end time within the next 24 hours.');
+      room.pickupEnds = end;
+    }
+    if (data.pickupStarts !== undefined) {
+      const start = Number(data.pickupStarts);
+      if (!Number.isSafeInteger(start) || start < room.created - 60000 || start >= room.pickupEnds)
+        fail(400, 'Choose a pickup start from now until before the end of the window.');
+      room.pickupStarts = start;
+      room.time = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })
+        .formatRange(start, room.pickupEnds) + ' IST';
+    } else if (!room.delivery) room.time = required(data.time, 60, 'Pickup time');
+    updateOrder(room);
+    await save(room);
+    if (db.local) publish('discovery');
+    return { room: memberView(room, member.token), token: member.token };
+  } catch (error) {
+    if (!requestId) throw error;
+    const existing = await db.room(id);
+    if (!existing) throw error;
+    const room = decodeRoom(existing);
+    const host = room.members.find(member => member.id === room.hostId && member.userId === user.id);
+    if (!host) throw error;
+    updateOrder(room);
+    return { room: memberView(room, host.token), token: host.token };
+  }
 }
 
 async function api(req, url) {
@@ -305,41 +341,13 @@ async function api(req, url) {
     return { rooms: rooms.map(publicRoom),
       requests: requests.map(({ owner, ...entry }) => ({ ...entry, mine: owner === user.id })) };
   }
-  if (url.pathname === '/api/rooms' && req.method === 'POST') {
-    const data = await payload(req);
-    const host = user.name;
-    const member = { id: randomUUID(), token: randomUUID(), name: host, userId: user.id };
-    const room = { id: randomUUID(), ...location(data), store: storeName(data.store), host, hostId: member.id,
-      pickup: required(data.pickup, 90, 'Pickup point'),
-      listed: data.listed === true, created: Date.now(), members: [member], messages: [], items: [] };
-    if (data.pickupStarts === undefined && data.pickupEnds === undefined && data.time === undefined) {
-      const minutes = Number(data.orderMinutes ?? 30);
-      if (![10, 15, 20, 30].includes(minutes)) fail(400, 'Choose a valid order deadline.');
-      room.orderMinutes = minutes;
-      room.delivery = {};
-      room.time = 'Pickup confirmed after delivery';
-    } else if (room.listed || data.pickupEnds !== undefined || data.pickupStarts !== undefined) {
-      const end = Number(data.pickupEnds);
-      if (!Number.isSafeInteger(end) || end <= Date.now() || end > Date.now() + day) fail(400, 'Choose a pickup end time within the next 24 hours.');
-      room.pickupEnds = end;
-    }
-    if (data.pickupStarts !== undefined) {
-      const start = Number(data.pickupStarts);
-      if (!Number.isSafeInteger(start) || start < room.created - 60000 || start >= room.pickupEnds)
-        fail(400, 'Choose a pickup start from now until before the end of the window.');
-      room.pickupStarts = start;
-      room.time = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })
-        .formatRange(start, room.pickupEnds) + ' IST';
-    } else if (!room.delivery) room.time = required(data.time, 60, 'Pickup time');
-    updateOrder(room);
-    await save(room);
-    return { room: memberView(room, member.token), token: member.token };
-  }
+  if (url.pathname === '/api/rooms' && req.method === 'POST') return createRoom(user, await payload(req));
   if (url.pathname === '/api/requests' && req.method === 'POST') {
     const data = await payload(req);
     const now = Date.now();
     const entry = { id: randomUUID(), ...location(data), store: storeName(data.store), created: now, lastSeen: now, owner: user.id };
     await db.addRequest(entry);
+    if (db.local) publish('discovery');
     return { id: entry.id };
   }
   if (url.pathname === '/api/requests/presence' && req.method === 'POST') {
@@ -350,6 +358,7 @@ async function api(req, url) {
   if (url.pathname === '/api/requests/withdraw' && req.method === 'POST') {
     const data = await payload(req);
     if (!(await db.withdrawRequest(String(data.id || ''), user.id))) fail(404, 'Your request could not be found.');
+    if (db.local) publish('discovery');
     return { ok: true };
   }
   const match = url.pathname.match(/^\/api\/rooms\/([a-f\d-]{36})$/);
@@ -554,35 +563,64 @@ function homeRedirect(url, method) {
   return url.pathname === '/' ? '/index.html' + url.search : null;
 }
 
-const server = createServer(async (req, res) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  const gatewayPolicy = razorpay ? "; script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://api.razorpay.com https://checkout.razorpay.com" : '';
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" + gatewayPolicy);
-  const url = apiUrl(req.url);
-  const file = staticFiles.get(url.pathname);
-  if (file && req.method === 'GET') {
-    res.setHeader('Content-Type', file.type);
-    return res.end(file.body);
-  }
-  const destination = homeRedirect(url, req.method);
-  if (destination) {
-    res.writeHead(302, { Location: destination, 'Cache-Control': 'no-store' });
-    return res.end();
-  }
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  try {
-    const result = await api(req, url);
-    res.setHeader('X-Server-Time', String(Date.now()));
-    res.end(JSON.stringify(result));
-  }
-  catch (error) {
-    res.statusCode = error.status || 500;
-    if (!error.status) console.error(error);
-    res.end(JSON.stringify({ error: error.status ? error.message : 'Something went wrong on the server.' }));
+export const app = express();
+app.disable('x-powered-by');
+
+const gatewayPolicy = razorpay ? "; script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://api.razorpay.com https://checkout.razorpay.com" : '';
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" + gatewayPolicy);
+  next();
+});
+
+app.use('/api', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const result = await api(req, apiUrl(req.originalUrl));
+  res.set('X-Server-Time', String(Date.now()));
+  res.json(result);
+});
+if (!process.env.VERCEL) {
+  app.use((req, res, next) => {
+    const url = apiUrl(req.originalUrl);
+    if (url.pathname !== '/') {
+      const target = homeRedirect(url, req.method);
+      if (target) return res.redirect(302, target);
+    }
+    next();
+  });
+  app.use(express.static(fileURLToPath(new URL('../frontend/dist/', import.meta.url)), {
+    setHeaders(res, path) {
+      if (path.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+    }
+  }));
+}
+app.use((req, res) => res.status(404).json({ error: 'Page not found.' }));
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (!error.status) console.error(error);
+  res.status(error.status || 500).json({ error: error.status ? error.message : 'Something went wrong on the server.' });
+});
+
+export const server = createServer(app);
+const publish = attachRealtime(server, {
+  watch: db.watchRealtime,
+  async create(session, data) {
+    const user = await db.session(digest(session), Date.now());
+    if (!user) fail(401, 'Sign in to continue.');
+    return createRoom(user, data);
+  },
+  async authorize(session, roomId) {
+    if (typeof session !== 'string' || !/^[a-f0-9]{64}$/.test(session)) return false;
+    if (roomId !== undefined && (typeof roomId !== 'string' || !/^[a-f\d-]{36}$/.test(roomId))) return false;
+    const user = await db.session(digest(session), Date.now());
+    if (!user) return false;
+    if (!roomId) return true;
+    const row = await db.room(roomId);
+    return Boolean(row && decodeRoom(row).members.some(member => member.userId === user.id));
   }
 });
+
 export async function handleWeb(request) {
   const url = apiUrl(request.url);
   const destination = homeRedirect(url, request.method);
@@ -613,7 +651,7 @@ async function settleDue() {
     for (const row of await db.dueRooms(now)) {
       const room = decodeRoom(row);
       updateOrder(room,now);
-      await db.saveRoom(room,room[storedBody]); // Concurrent edits retry on the next pass.
+      if (await db.saveRoom(room,room[storedBody]) && db.local) publish(room.id); // Concurrent edits retry on the next pass.
     }
   } catch (error) { console.error('Protection settlement delayed',error.message); }
   finally { setTimeout(settleDue,15000).unref(); }
